@@ -5,4 +5,4 @@ account_id = "4f3cefef4699763f3def908d4d73a99a"
 
 [vars]
 USDC_PAY_TO = "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b"
-X402_FACILITATOR = "https://x402.org/facilitator"
+X402_FACILITATOR = "https://facilitator.payai.network"

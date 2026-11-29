@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./src/index.js";
 
@@ -46,7 +46,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const agentCard = await worker.fetch(new Request("https://edge.example.com/.well-known/agent.json"), env);
   assert.equal(agentCard.status, 200);
   const ac = await agentCard.json();
-  assert.equal(ac.apifyActors.length, 5);
+  assert.equal(ac.apifyActors.length, 9);
 
   const llms = await worker.fetch(new Request("https://edge.example.com/llms.txt"), env);
   assert.equal(llms.status, 200);

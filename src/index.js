@@ -1,45 +1,79 @@
 const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
-function build402(resourceUrl, description, amount, payTo) {
+// x402 v1 uses short network names ("base"); CAIP-2 ids ("eip155:8453") are v2-only.
+// Default facilitator: PayAI (free, no API key, supports Base mainnet v1 "exact").
+// NOTE: https://x402.org/facilitator only supports testnets (base-sepolia) — never use it for mainnet.
+const X402_NETWORK = "base";
+const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "X-PAYMENT, Content-Type, X-RapidAPI-Proxy-Secret",
+  "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE",
+};
+
+function json(body, status = 200, extraHeaders = {}) {
+  return Response.json(body, { status, headers: { ...CORS_HEADERS, ...extraHeaders } });
+}
+
+function build402(resourceUrl, meta, payTo) {
   return {
     x402Version: 1,
     error: "Payment Required",
     accepts: [
       {
         scheme: "exact",
-        network: "eip155:8453",
-        maxAmountRequired: String(amount),
+        network: X402_NETWORK,
+        maxAmountRequired: String(meta.amt),
         resource: resourceUrl,
-        description,
+        description: meta.desc,
         mimeType: "application/json",
         payTo,
         maxTimeoutSeconds: 60,
         asset: BASE_USDC,
+        outputSchema: {
+          input: { type: "http", method: "GET", discoverable: true, queryParams: meta.query || {} },
+          output: meta.output || { type: "object" },
+        },
         extra: { name: "USD Coin", version: "2" },
       },
     ],
-    extensions: { bazaar: { discoverable: true, category: "data-api" } },
   };
 }
 
-async function verifyAndSettle(facilitatorUrl, paymentHeader, reqs) {
+function decodePayment(paymentHeader) {
+  return JSON.parse(atob(paymentHeader));
+}
+
+async function facilitatorCall(facilitatorUrl, op, paymentPayload, reqs) {
+  const res = await fetch(`${facilitatorUrl}/${op}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ x402Version: 1, paymentPayload, paymentRequirements: reqs }),
+  });
+  let body = {};
   try {
-    const paymentPayload = JSON.parse(atob(paymentHeader));
-    const vRes = await fetch(`${facilitatorUrl}/verify`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paymentPayload, paymentRequirements: reqs }),
-    });
-    const vJson = await vRes.json();
-    if (!vRes.ok || !vJson.isValid) return { ok: false, reason: vJson.invalidReason || "Invalid payment" };
-    const sRes = await fetch(`${facilitatorUrl}/settle`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paymentPayload, paymentRequirements: reqs }),
-    });
-    const sJson = await sRes.json();
-    if (!sRes.ok || !sJson.success) return { ok: false, reason: sJson.errorReason || "Settlement failed" };
-    return { ok: true, tx: sJson.transaction };
+    body = await res.json();
+  } catch {}
+  return { ok: res.ok, body };
+}
+
+async function verifyPayment(facilitatorUrl, paymentPayload, reqs) {
+  try {
+    const v = await facilitatorCall(facilitatorUrl, "verify", paymentPayload, reqs);
+    if (!v.ok || !v.body.isValid) return { ok: false, reason: v.body.invalidReason || "Invalid payment" };
+    return { ok: true, payer: v.body.payer };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+}
+
+async function settlePayment(facilitatorUrl, paymentPayload, reqs) {
+  try {
+    const s = await facilitatorCall(facilitatorUrl, "settle", paymentPayload, reqs);
+    if (!s.ok || !s.body.success) return { ok: false, reason: s.body.errorReason || "Settlement failed" };
+    return { ok: true, tx: s.body.transaction, network: s.body.network || X402_NETWORK, payer: s.body.payer };
   } catch (e) {
     return { ok: false, reason: e.message };
   }
@@ -191,146 +225,199 @@ async function fetchPodcasts(q = "artificial intelligence", limit = 15) {
   return { count: podcasts.length, podcasts };
 }
 
+async function fetchIlOpenData(q = "חברות", rows = 10) {
+  const r = await fetch(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=${Math.min(rows, 50)}`);
+  if (!r.ok) return { count: 0, results: [] };
+  const d = await r.json();
+  return { count: d.result?.count || 0, results: d.result?.results || [] };
+}
+
+const qp = (type, description, required = false) => ({ type, description, required });
+
+const APIFY_ACTORS = [
+  "ats-remote-jobs-mcp",
+  "google-news-rss-mcp",
+  "il-opendata-mcp",
+  "apple-app-store-mcp",
+  "bulk-email-dns-validator-mcp",
+  "website-seo-sitemap-audit-mcp",
+  "hackernews-research-mcp",
+  "sec-edgar-filings-mcp",
+  "podcast-rss-episodes-mcp",
+].map((n) => `https://apify.com/omerblau/${n}`);
+
+const ROUTES = {
+  "/v1/jobs": {
+    amt: "5000",
+    desc: "Normalized live tech & remote jobs (Remotive + Arbeitnow), keyword filtered",
+    params: "?q=typescript&limit=25",
+    query: { q: qp("string", "Keyword filter on title/company/location"), limit: qp("integer", "Max results (1-100)") },
+    run: (s) => fetchJobs(s.get("q") || "", Number(s.get("limit") || 25)),
+  },
+  "/v1/news": {
+    amt: "2000",
+    desc: "Structured Google News RSS articles for any query",
+    params: "?q=AI+agents&limit=15",
+    query: { q: qp("string", "News search query", true), limit: qp("integer", "Max results (1-50)") },
+    run: (s) => fetchNews(s.get("q") || "AI agents", Number(s.get("limit") || 15)),
+  },
+  "/v1/il-opendata": {
+    amt: "5000",
+    desc: "Israel government open data (data.gov.il CKAN) dataset search",
+    params: "?q=%D7%97%D7%91%D7%A8%D7%95%D7%AA",
+    query: { q: qp("string", "Dataset search query (Hebrew or English)"), rows: qp("integer", "Max results (1-50)") },
+    run: (s) => fetchIlOpenData(s.get("q") || "חברות", Number(s.get("rows") || 10)),
+  },
+  "/v1/appstore": {
+    amt: "2000",
+    desc: "Apple App Store customer reviews & ratings for an app id",
+    params: "?appId=1232780281&country=us&page=1",
+    query: { appId: qp("string", "Numeric App Store app id", true), country: qp("string", "2-letter store country"), page: qp("integer", "Page 1-10") },
+    run: (s) => fetchAppStoreReviews(s.get("appId") || "1232780281", s.get("country") || "us", Number(s.get("page") || 1)),
+  },
+  "/v1/validate-email": {
+    amt: "1000",
+    desc: "Email syntax + live DNS MX deliverability check",
+    params: "?email=support@stripe.com",
+    query: { email: qp("string", "Email address to validate", true) },
+    run: (s) => validateEmailEdge(s.get("email") || ""),
+  },
+  "/v1/seo": {
+    amt: "2000",
+    desc: "Live webpage SEO audit: title, meta description, H1 count, status",
+    params: "?url=https://www.iana.org/domains/reserved",
+    query: { url: qp("string", "Absolute http(s) URL to audit", true) },
+    run: (s) => fetchSeoAudit(s.get("url") || "https://www.iana.org/domains/reserved"),
+  },
+  "/v1/hn": {
+    amt: "1000",
+    desc: "Hacker News story search (Algolia) with points and links",
+    params: "?q=ai+agents&limit=20",
+    query: { q: qp("string", "Search query", true), limit: qp("integer", "Max results (1-50)") },
+    run: (s) => fetchHn(s.get("q") || "ai agents", Number(s.get("limit") || 20)),
+  },
+  "/v1/sec": {
+    amt: "2000",
+    desc: "SEC EDGAR full-text filing search (Form D, 10-K, 8-K, S-1...)",
+    params: "?q=Form+D&forms=D&limit=15",
+    query: { q: qp("string", "Full-text query", true), forms: qp("string", "Comma-separated form types"), limit: qp("integer", "Max results (1-50)") },
+    run: (s) => fetchSecFilings(s.get("q") || '"Form D"', s.get("forms") || "D", Number(s.get("limit") || 15)),
+  },
+  "/v1/podcasts": {
+    amt: "1000",
+    desc: "Apple Podcasts directory search with RSS feed URLs",
+    params: "?q=artificial+intelligence&limit=15",
+    query: { q: qp("string", "Podcast search term", true), limit: qp("integer", "Max results (1-50)") },
+    run: (s) => fetchPodcasts(s.get("q") || "artificial intelligence", Number(s.get("limit") || 15)),
+  },
+};
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
     const payTo = env.USDC_PAY_TO || "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b";
-    const facilitator = env.X402_FACILITATOR || "https://x402.org/facilitator";
+    const facilitator = env.X402_FACILITATOR || DEFAULT_FACILITATOR;
 
-    const routes = {
-      "/v1/jobs": { amt: "5000", desc: "Normalized live tech & remote jobs", params: "?q=typescript&limit=25" },
-      "/v1/news": { amt: "2000", desc: "Structured Google News RSS articles", params: "?q=AI+agents&limit=15" },
-      "/v1/il-opendata": { amt: "5000", desc: "Israel data.gov.il open dataset search", params: "?q=חברות" },
-      "/v1/appstore": { amt: "2000", desc: "Apple App Store customer reviews & ratings", params: "?appId=1232780281&country=us&page=1" },
-      "/v1/validate-email": { amt: "1000", desc: "Live email syntax + Cloudflare DNS MX check", params: "?email=support@stripe.com" },
-      "/v1/seo": { amt: "2000", desc: "Live webpage SEO metadata & H1 audit", params: "?url=https://www.iana.org/domains/reserved" },
-      "/v1/hn": { amt: "1000", desc: "Hacker News Algolia story & trend search", params: "?q=ai+agents&limit=20" },
-      "/v1/sec": { amt: "2000", desc: "SEC EDGAR full-text filings & Form D search", params: "?q=Form+D&forms=D&limit=15" },
-      "/v1/podcasts": { amt: "1000", desc: "Apple Podcasts directory & RSS feed search", params: "?q=artificial+intelligence&limit=15" },
-    };
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
 
-    if (url.pathname === "/health") {
-      return Response.json({ ok: true, network: "eip155:8453", payTo });
+    if (url.pathname === "/" || url.pathname === "/health") {
+      return json({ ok: true, service: "x402-agent-data-edge", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo, facilitator, docs: `${url.origin}/llms.txt` });
     }
     if (url.pathname === "/catalog") {
-      return Response.json({
-        service: "x402-agent-data-edge",
-        payTo,
-        routes: Object.keys(routes),
-      });
+      return json({ service: "x402-agent-data-edge", payTo, routes: Object.keys(ROUTES) });
     }
-    if (url.pathname === "/.well-known/x402.json") {
-      return Response.json({
+    if (url.pathname === "/.well-known/x402.json" || url.pathname === "/.well-known/x402") {
+      return json({
         x402Version: 1,
         service: "x402-agent-data-edge",
-        network: "eip155:8453",
+        network: X402_NETWORK,
         asset: BASE_USDC,
         payTo,
-        endpoints: Object.entries(routes).map(([path, r]) => ({
+        facilitator,
+        resources: Object.keys(ROUTES).map((p) => `${url.origin}${p}`),
+        endpoints: Object.entries(ROUTES).map(([path, r]) => ({
           path,
+          url: `${url.origin}${path}`,
           method: "GET",
           maxAmountRequired: r.amt,
+          priceUsd: Number(r.amt) / 1e6,
           currency: "USDC (6 decimals, Base mainnet)",
           description: r.desc,
+          queryParams: r.query,
           exampleQuery: r.params,
         })),
       });
     }
     if (url.pathname === "/.well-known/agent.json") {
-      return Response.json({
+      return json({
         name: "Agent Data Edge (x402 + Apify MCP)",
-        description: "Zero-proxy structured data APIs for AI agents via x402 Base USDC and Apify MCP Actors.",
+        description: "Zero-proxy structured data APIs for AI agents via x402 Base USDC micropayments and Apify MCP Actors.",
         baseUrl: url.origin,
+        payment: { protocol: "x402", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo },
         discovery: {
           catalog: `${url.origin}/catalog`,
           x402: `${url.origin}/.well-known/x402.json`,
           llmsTxt: `${url.origin}/llms.txt`,
         },
-        apifyActors: [
-          "https://apify.com/omerblau/ats-remote-jobs-mcp",
-          "https://apify.com/omerblau/google-news-rss-mcp",
-          "https://apify.com/omerblau/il-opendata-mcp",
-          "https://apify.com/omerblau/apple-app-store-mcp",
-          "https://apify.com/omerblau/bulk-email-dns-validator-mcp",
-        ],
+        apifyActors: APIFY_ACTORS,
       });
     }
     if (url.pathname === "/llms.txt") {
       const lines = [
         "# x402-agent-data-edge",
         "",
-        "Zero-proxy structured data APIs for AI agents (Base mainnet USDC via x402, or Apify MCP Actors).",
+        "> Zero-proxy structured data APIs for AI agents. Pay per call in USDC on Base via x402 (no signup, no API key), or use the same data as Apify MCP Actors.",
+        "",
         `Base URL: ${url.origin}`,
-        `Payment Network: Base (eip155:8453) | Asset: ${BASE_USDC} | PayTo: ${payTo}`,
+        `Payment: x402 v1, scheme=exact, network=${X402_NETWORK}, asset=${BASE_USDC}, payTo=${payTo}`,
+        "Flow: GET endpoint -> HTTP 402 with payment requirements -> retry with X-PAYMENT header (x402-fetch / x402-axios clients do this automatically).",
         "",
         "## x402 Paid Endpoints",
-        ...Object.entries(routes).map(([p, r]) => `- GET ${p}${r.params} — ${r.desc} (${r.amt} micro-USDC)`),
+        ...Object.entries(ROUTES).map(([p, r]) => `- GET ${p}${r.params} — ${r.desc} ($${(Number(r.amt) / 1e6).toFixed(3)} per call)`),
         "",
-        "## Live Apify MCP Actors",
-        "- https://apify.com/omerblau/ats-remote-jobs-mcp",
-        "- https://apify.com/omerblau/google-news-rss-mcp",
-        "- https://apify.com/omerblau/il-opendata-mcp",
-        "- https://apify.com/omerblau/apple-app-store-mcp",
-        "- https://apify.com/omerblau/bulk-email-dns-validator-mcp",
+        "## Apify MCP Actors (pay-per-result via Apify account, usable from mcp.apify.com)",
+        ...APIFY_ACTORS.map((a) => `- ${a}`),
       ];
       return new Response(lines.join("\n") + "\n", {
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        headers: { ...CORS_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
       });
     }
 
-    const meta = routes[url.pathname];
-    if (!meta) return Response.json({ error: "Not Found" }, { status: 404 });
+    const meta = ROUTES[url.pathname];
+    if (!meta) return json({ error: "Not Found", catalog: `${url.origin}/catalog` }, 404);
 
     const rapidSecret = env.RAPIDAPI_SECRET;
     const isRapid = Boolean(rapidSecret && request.headers.get("X-RapidAPI-Proxy-Secret") === rapidSecret);
-    const xPayment = request.headers.get("X-PAYMENT");
-    const challenge = build402(url.toString(), meta.desc, meta.amt, payTo);
+    // Canonical resource URL (no query string) so it matches what clients signed and what indexers list.
+    const challenge = build402(`${url.origin}${url.pathname}`, meta, payTo);
+    const reqs = challenge.accepts[0];
 
+    let paymentPayload = null;
     if (!isRapid) {
-      if (!xPayment) return Response.json(challenge, { status: 402 });
-      const settled = await verifyAndSettle(facilitator, xPayment, challenge.accepts[0]);
-      if (!settled.ok) return Response.json({ ...challenge, error: settled.reason }, { status: 402 });
+      const xPayment = request.headers.get("X-PAYMENT");
+      if (!xPayment) return json(challenge, 402);
+      try {
+        paymentPayload = decodePayment(xPayment);
+      } catch {
+        return json({ ...challenge, error: "Malformed X-PAYMENT header" }, 402);
+      }
+      const verified = await verifyPayment(facilitator, paymentPayload, reqs);
+      if (!verified.ok) return json({ ...challenge, error: verified.reason }, 402);
     }
 
-    if (url.pathname === "/v1/jobs") {
-      return Response.json(await fetchJobs(url.searchParams.get("q") || "", Number(url.searchParams.get("limit") || 25)));
+    // Fetch data BEFORE settling so callers are never charged for an upstream failure.
+    let data;
+    try {
+      data = await meta.run(url.searchParams);
+    } catch (e) {
+      return json({ error: "Upstream data source failed; you were not charged", detail: e.message }, 502);
     }
-    if (url.pathname === "/v1/news") {
-      return Response.json(await fetchNews(url.searchParams.get("q") || "AI agents", Number(url.searchParams.get("limit") || 15)));
-    }
-    if (url.pathname === "/v1/appstore") {
-      return Response.json(
-        await fetchAppStoreReviews(
-          url.searchParams.get("appId") || "1232780281",
-          url.searchParams.get("country") || "us",
-          Number(url.searchParams.get("page") || 1)
-        )
-      );
-    }
-    if (url.pathname === "/v1/validate-email") {
-      return Response.json(await validateEmailEdge(url.searchParams.get("email") || ""));
-    }
-    if (url.pathname === "/v1/seo") {
-      return Response.json(await fetchSeoAudit(url.searchParams.get("url") || "https://www.iana.org/domains/reserved"));
-    }
-    if (url.pathname === "/v1/hn") {
-      return Response.json(await fetchHn(url.searchParams.get("q") || "ai agents", Number(url.searchParams.get("limit") || 20)));
-    }
-    if (url.pathname === "/v1/sec") {
-      return Response.json(
-        await fetchSecFilings(
-          url.searchParams.get("q") || '"Form D"',
-          url.searchParams.get("forms") || "D",
-          Number(url.searchParams.get("limit") || 15)
-        )
-      );
-    }
-    if (url.pathname === "/v1/podcasts") {
-      return Response.json(await fetchPodcasts(url.searchParams.get("q") || "artificial intelligence", Number(url.searchParams.get("limit") || 15)));
-    }
-    const q = url.searchParams.get("q") || "חברות";
-    const r = await fetch(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=10`);
-    const d = await r.json();
-    return Response.json({ count: d.result?.count || 0, results: d.result?.results || [] });
+
+    if (isRapid) return json(data);
+
+    const settled = await settlePayment(facilitator, paymentPayload, reqs);
+    if (!settled.ok) return json({ ...challenge, error: settled.reason }, 402);
+    const paymentResponse = btoa(JSON.stringify({ success: true, transaction: settled.tx, network: settled.network, payer: settled.payer }));
+    return json(data, 200, { "X-PAYMENT-RESPONSE": paymentResponse });
   },
 };
