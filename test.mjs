@@ -37,4 +37,19 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   assert.equal(hnRes.status, 200);
   const hj = await hnRes.json();
   assert.ok(hj.count > 0);
+
+  const x402Manifest = await worker.fetch(new Request("https://edge.example.com/.well-known/x402.json"), env);
+  assert.equal(x402Manifest.status, 200);
+  const xm = await x402Manifest.json();
+  assert.equal(xm.endpoints.length, 9);
+
+  const agentCard = await worker.fetch(new Request("https://edge.example.com/.well-known/agent.json"), env);
+  assert.equal(agentCard.status, 200);
+  const ac = await agentCard.json();
+  assert.equal(ac.apifyActors.length, 5);
+
+  const llms = await worker.fetch(new Request("https://edge.example.com/llms.txt"), env);
+  assert.equal(llms.status, 200);
+  const llmsText = await llms.text();
+  assert.ok(llmsText.includes("/v1/hn"));
 });

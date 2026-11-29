@@ -197,6 +197,18 @@ export default {
     const payTo = env.USDC_PAY_TO || "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b";
     const facilitator = env.X402_FACILITATOR || "https://x402.org/facilitator";
 
+    const routes = {
+      "/v1/jobs": { amt: "5000", desc: "Normalized live tech & remote jobs", params: "?q=typescript&limit=25" },
+      "/v1/news": { amt: "2000", desc: "Structured Google News RSS articles", params: "?q=AI+agents&limit=15" },
+      "/v1/il-opendata": { amt: "5000", desc: "Israel data.gov.il open dataset search", params: "?q=חברות" },
+      "/v1/appstore": { amt: "2000", desc: "Apple App Store customer reviews & ratings", params: "?appId=1232780281&country=us&page=1" },
+      "/v1/validate-email": { amt: "1000", desc: "Live email syntax + Cloudflare DNS MX check", params: "?email=support@stripe.com" },
+      "/v1/seo": { amt: "2000", desc: "Live webpage SEO metadata & H1 audit", params: "?url=https://www.iana.org/domains/reserved" },
+      "/v1/hn": { amt: "1000", desc: "Hacker News Algolia story & trend search", params: "?q=ai+agents&limit=20" },
+      "/v1/sec": { amt: "2000", desc: "SEC EDGAR full-text filings & Form D search", params: "?q=Form+D&forms=D&limit=15" },
+      "/v1/podcasts": { amt: "1000", desc: "Apple Podcasts directory & RSS feed search", params: "?q=artificial+intelligence&limit=15" },
+    };
+
     if (url.pathname === "/health") {
       return Response.json({ ok: true, network: "eip155:8453", payTo });
     }
@@ -204,31 +216,68 @@ export default {
       return Response.json({
         service: "x402-agent-data-edge",
         payTo,
-        routes: [
-          "/v1/jobs",
-          "/v1/news",
-          "/v1/il-opendata",
-          "/v1/appstore",
-          "/v1/validate-email",
-          "/v1/seo",
-          "/v1/hn",
-          "/v1/sec",
-          "/v1/podcasts",
+        routes: Object.keys(routes),
+      });
+    }
+    if (url.pathname === "/.well-known/x402.json") {
+      return Response.json({
+        x402Version: 1,
+        service: "x402-agent-data-edge",
+        network: "eip155:8453",
+        asset: BASE_USDC,
+        payTo,
+        endpoints: Object.entries(routes).map(([path, r]) => ({
+          path,
+          method: "GET",
+          maxAmountRequired: r.amt,
+          currency: "USDC (6 decimals, Base mainnet)",
+          description: r.desc,
+          exampleQuery: r.params,
+        })),
+      });
+    }
+    if (url.pathname === "/.well-known/agent.json") {
+      return Response.json({
+        name: "Agent Data Edge (x402 + Apify MCP)",
+        description: "Zero-proxy structured data APIs for AI agents via x402 Base USDC and Apify MCP Actors.",
+        baseUrl: url.origin,
+        discovery: {
+          catalog: `${url.origin}/catalog`,
+          x402: `${url.origin}/.well-known/x402.json`,
+          llmsTxt: `${url.origin}/llms.txt`,
+        },
+        apifyActors: [
+          "https://apify.com/omerblau/ats-remote-jobs-mcp",
+          "https://apify.com/omerblau/google-news-rss-mcp",
+          "https://apify.com/omerblau/il-opendata-mcp",
+          "https://apify.com/omerblau/apple-app-store-mcp",
+          "https://apify.com/omerblau/bulk-email-dns-validator-mcp",
         ],
       });
     }
+    if (url.pathname === "/llms.txt") {
+      const lines = [
+        "# x402-agent-data-edge",
+        "",
+        "Zero-proxy structured data APIs for AI agents (Base mainnet USDC via x402, or Apify MCP Actors).",
+        `Base URL: ${url.origin}`,
+        `Payment Network: Base (eip155:8453) | Asset: ${BASE_USDC} | PayTo: ${payTo}`,
+        "",
+        "## x402 Paid Endpoints",
+        ...Object.entries(routes).map(([p, r]) => `- GET ${p}${r.params} — ${r.desc} (${r.amt} micro-USDC)`),
+        "",
+        "## Live Apify MCP Actors",
+        "- https://apify.com/omerblau/ats-remote-jobs-mcp",
+        "- https://apify.com/omerblau/google-news-rss-mcp",
+        "- https://apify.com/omerblau/il-opendata-mcp",
+        "- https://apify.com/omerblau/apple-app-store-mcp",
+        "- https://apify.com/omerblau/bulk-email-dns-validator-mcp",
+      ];
+      return new Response(lines.join("\n") + "\n", {
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
 
-    const routes = {
-      "/v1/jobs": { amt: "5000", desc: "Normalized live tech & remote jobs" },
-      "/v1/news": { amt: "2000", desc: "Structured Google News RSS articles" },
-      "/v1/il-opendata": { amt: "5000", desc: "Israel data.gov.il open dataset search" },
-      "/v1/appstore": { amt: "2000", desc: "Apple App Store customer reviews & ratings" },
-      "/v1/validate-email": { amt: "1000", desc: "Live email syntax + Cloudflare DNS MX check" },
-      "/v1/seo": { amt: "2000", desc: "Live webpage SEO metadata & H1 audit" },
-      "/v1/hn": { amt: "1000", desc: "Hacker News Algolia story & trend search" },
-      "/v1/sec": { amt: "2000", desc: "SEC EDGAR full-text filings & Form D search" },
-      "/v1/podcasts": { amt: "1000", desc: "Apple Podcasts directory & RSS feed search" },
-    };
     const meta = routes[url.pathname];
     if (!meta) return Response.json({ error: "Not Found" }, { status: 404 });
 
