@@ -23,4 +23,18 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   assert.equal(emailRes.status, 200);
   const ej = await emailRes.json();
   assert.equal(ej.hasMx, true);
+
+  for (const r of ["/v1/seo", "/v1/hn", "/v1/sec", "/v1/podcasts"]) {
+    const res = await worker.fetch(new Request(`https://edge.example.com${r}`), env);
+    assert.equal(res.status, 402);
+  }
+  const hnRes = await worker.fetch(
+    new Request("https://edge.example.com/v1/hn?q=ai&limit=2", {
+      headers: { "X-RapidAPI-Proxy-Secret": "test-secret-123" },
+    }),
+    env
+  );
+  assert.equal(hnRes.status, 200);
+  const hj = await hnRes.json();
+  assert.ok(hj.count > 0);
 });

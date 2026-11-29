@@ -132,6 +132,65 @@ async function validateEmailEdge(email = "") {
   };
 }
 
+async function fetchSeoAudit(targetUrl = "https://www.iana.org/domains/reserved") {
+  const res = await fetch(targetUrl, { headers: { "User-Agent": "x402-agent-data-edge/1.0" } });
+  const html = await res.text();
+  const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim();
+  const metaDesc = (
+    html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)?.[1] ||
+    html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i)?.[1] ||
+    ""
+  ).trim();
+  const h1Count = [...html.matchAll(/<h1[^>]*>/gi)].length;
+  return { url: res.url || targetUrl, statusCode: res.status, title, metaDescription: metaDesc, h1Count };
+}
+
+async function fetchHn(q = "ai agents", limit = 20) {
+  const res = await fetch(`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(q)}&tags=story&hitsPerPage=${Math.min(limit, 50)}`);
+  if (!res.ok) return { count: 0, hits: [] };
+  const d = await res.json();
+  const hits = (d.hits || []).map((h) => ({
+    objectID: h.objectID,
+    title: h.title,
+    url: h.url,
+    hnUrl: `https://news.ycombinator.com/item?id=${h.objectID}`,
+    points: h.points || 0,
+    author: h.author || "",
+  }));
+  return { count: hits.length, hits };
+}
+
+async function fetchSecFilings(q = '"Form D"', forms = "D", limit = 15) {
+  const res = await fetch(
+    `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(q)}&forms=${encodeURIComponent(forms)}`,
+    { headers: { "User-Agent": "AgentDataLabs omerblau@gmail.com", Accept: "application/json" } }
+  );
+  if (!res.ok) return { count: 0, filings: [] };
+  const d = await res.json();
+  const filings = (d.hits?.hits || []).slice(0, Math.min(limit, 50)).map((h) => ({
+    id: h._id,
+    form: h._source?.form || "",
+    fileDate: h._source?.file_date || "",
+    displayNames: h._source?.display_names || [],
+    ciks: h._source?.ciks || [],
+  }));
+  return { count: filings.length, filings };
+}
+
+async function fetchPodcasts(q = "artificial intelligence", limit = 15) {
+  const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=podcast&limit=${Math.min(limit, 50)}`);
+  if (!res.ok) return { count: 0, podcasts: [] };
+  const d = await res.json();
+  const podcasts = (d.results || []).map((p) => ({
+    podcastId: String(p.trackId || ""),
+    title: p.collectionName || "",
+    author: p.artistName || "",
+    feedUrl: p.feedUrl || "",
+    genre: p.primaryGenreName || "",
+  }));
+  return { count: podcasts.length, podcasts };
+}
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
@@ -145,7 +204,17 @@ export default {
       return Response.json({
         service: "x402-agent-data-edge",
         payTo,
-        routes: ["/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email"],
+        routes: [
+          "/v1/jobs",
+          "/v1/news",
+          "/v1/il-opendata",
+          "/v1/appstore",
+          "/v1/validate-email",
+          "/v1/seo",
+          "/v1/hn",
+          "/v1/sec",
+          "/v1/podcasts",
+        ],
       });
     }
 
@@ -155,6 +224,10 @@ export default {
       "/v1/il-opendata": { amt: "5000", desc: "Israel data.gov.il open dataset search" },
       "/v1/appstore": { amt: "2000", desc: "Apple App Store customer reviews & ratings" },
       "/v1/validate-email": { amt: "1000", desc: "Live email syntax + Cloudflare DNS MX check" },
+      "/v1/seo": { amt: "2000", desc: "Live webpage SEO metadata & H1 audit" },
+      "/v1/hn": { amt: "1000", desc: "Hacker News Algolia story & trend search" },
+      "/v1/sec": { amt: "2000", desc: "SEC EDGAR full-text filings & Form D search" },
+      "/v1/podcasts": { amt: "1000", desc: "Apple Podcasts directory & RSS feed search" },
     };
     const meta = routes[url.pathname];
     if (!meta) return Response.json({ error: "Not Found" }, { status: 404 });
@@ -187,6 +260,24 @@ export default {
     }
     if (url.pathname === "/v1/validate-email") {
       return Response.json(await validateEmailEdge(url.searchParams.get("email") || ""));
+    }
+    if (url.pathname === "/v1/seo") {
+      return Response.json(await fetchSeoAudit(url.searchParams.get("url") || "https://www.iana.org/domains/reserved"));
+    }
+    if (url.pathname === "/v1/hn") {
+      return Response.json(await fetchHn(url.searchParams.get("q") || "ai agents", Number(url.searchParams.get("limit") || 20)));
+    }
+    if (url.pathname === "/v1/sec") {
+      return Response.json(
+        await fetchSecFilings(
+          url.searchParams.get("q") || '"Form D"',
+          url.searchParams.get("forms") || "D",
+          Number(url.searchParams.get("limit") || 15)
+        )
+      );
+    }
+    if (url.pathname === "/v1/podcasts") {
+      return Response.json(await fetchPodcasts(url.searchParams.get("q") || "artificial intelligence", Number(url.searchParams.get("limit") || 15)));
     }
     const q = url.searchParams.get("q") || "חברות";
     const r = await fetch(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=10`);
