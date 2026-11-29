@@ -93,6 +93,45 @@ async function fetchNews(q = "AI agents", limit = 20) {
   return { count: items.length, items };
 }
 
+async function fetchAppStoreReviews(appId = "1232780281", country = "us", page = 1) {
+  const url = `https://itunes.apple.com/${encodeURIComponent(country)}/rss/customerreviews/page=${page}/id=${encodeURIComponent(appId)}/sortby=mostrecent/json`;
+  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!res.ok) return { count: 0, reviews: [] };
+  const d = await res.json();
+  const entries = Array.isArray(d?.feed?.entry) ? d.feed.entry : [];
+  const reviews = entries
+    .filter((e) => e && e.author && e["im:rating"])
+    .map((e) => ({
+      author: e.author?.name?.label || "",
+      rating: Number(e["im:rating"]?.label || 0),
+      version: e["im:version"]?.label || "",
+      title: e.title?.label || "",
+      content: e.content?.label || "",
+      updatedAt: e.updated?.label || null,
+    }));
+  return { appId, country, count: reviews.length, reviews };
+}
+
+async function validateEmailEdge(email = "") {
+  const clean = email.trim().toLowerCase();
+  const validSyntax = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(clean);
+  if (!validSyntax) return { email: clean, validSyntax: false, hasMx: false, status: "invalid_syntax" };
+  const domain = clean.split("@")[1];
+  const mxRes = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`, {
+    headers: { Accept: "application/dns-json" },
+  });
+  const mxJson = mxRes.ok ? await mxRes.json() : {};
+  const mx = (mxJson.Answer || []).map((a) => a.data);
+  return {
+    email: clean,
+    validSyntax: true,
+    domain,
+    hasMx: mx.length > 0,
+    mxRecords: mx,
+    status: mx.length > 0 ? "valid" : "undeliverable_no_mx",
+  };
+}
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
@@ -106,7 +145,7 @@ export default {
       return Response.json({
         service: "x402-agent-data-edge",
         payTo,
-        routes: ["/v1/jobs", "/v1/news", "/v1/il-opendata"],
+        routes: ["/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email"],
       });
     }
 
@@ -114,6 +153,8 @@ export default {
       "/v1/jobs": { amt: "5000", desc: "Normalized live tech & remote jobs" },
       "/v1/news": { amt: "2000", desc: "Structured Google News RSS articles" },
       "/v1/il-opendata": { amt: "5000", desc: "Israel data.gov.il open dataset search" },
+      "/v1/appstore": { amt: "2000", desc: "Apple App Store customer reviews & ratings" },
+      "/v1/validate-email": { amt: "1000", desc: "Live email syntax + Cloudflare DNS MX check" },
     };
     const meta = routes[url.pathname];
     if (!meta) return Response.json({ error: "Not Found" }, { status: 404 });
@@ -134,6 +175,18 @@ export default {
     }
     if (url.pathname === "/v1/news") {
       return Response.json(await fetchNews(url.searchParams.get("q") || "AI agents", Number(url.searchParams.get("limit") || 15)));
+    }
+    if (url.pathname === "/v1/appstore") {
+      return Response.json(
+        await fetchAppStoreReviews(
+          url.searchParams.get("appId") || "1232780281",
+          url.searchParams.get("country") || "us",
+          Number(url.searchParams.get("page") || 1)
+        )
+      );
+    }
+    if (url.pathname === "/v1/validate-email") {
+      return Response.json(await validateEmailEdge(url.searchParams.get("email") || ""));
     }
     const q = url.searchParams.get("q") || "חברות";
     const r = await fetch(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=10`);
