@@ -9,8 +9,8 @@ const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "X-PAYMENT, Content-Type, X-RapidAPI-Proxy-Secret",
-  "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE",
+  "Access-Control-Allow-Headers": "X-PAYMENT, PAYMENT-SIGNATURE, Content-Type, X-RapidAPI-Proxy-Secret",
+  "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED",
 };
 
 function json(body, status = 200, extraHeaders = {}) {
@@ -57,15 +57,37 @@ function build402(resourceUrl, meta, payTo) {
   };
 }
 
+function build402V2(resourceUrl, meta, payTo) {
+  return {
+    x402Version: 2,
+    resource: {
+      url: resourceUrl,
+      description: meta.desc,
+      mimeType: "application/json",
+    },
+    accepts: [
+      {
+        scheme: "exact",
+        network: "eip155:8453",
+        asset: BASE_USDC,
+        amount: String(meta.amt),
+        payTo,
+        maxTimeoutSeconds: 300,
+        extra: { name: "USD Coin", version: "2" },
+      },
+    ],
+  };
+}
+
 function decodePayment(paymentHeader) {
   return JSON.parse(atob(paymentHeader));
 }
 
-async function facilitatorCall(facilitatorUrl, op, paymentPayload, reqs) {
+async function facilitatorCall(facilitatorUrl, op, paymentPayload, reqs, version = 1) {
   const res = await fetch(`${facilitatorUrl}/${op}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ x402Version: 1, paymentPayload, paymentRequirements: reqs }),
+    body: JSON.stringify({ x402Version: version, paymentPayload, paymentRequirements: reqs }),
   });
   let body = {};
   try {
@@ -74,9 +96,9 @@ async function facilitatorCall(facilitatorUrl, op, paymentPayload, reqs) {
   return { ok: res.ok, body };
 }
 
-async function verifyPayment(facilitatorUrl, paymentPayload, reqs) {
+async function verifyPayment(facilitatorUrl, paymentPayload, reqs, version = 1) {
   try {
-    const v = await facilitatorCall(facilitatorUrl, "verify", paymentPayload, reqs);
+    const v = await facilitatorCall(facilitatorUrl, "verify", paymentPayload, reqs, version);
     if (!v.ok || !v.body.isValid) return { ok: false, reason: v.body.invalidReason || "Invalid payment" };
     return { ok: true, payer: v.body.payer };
   } catch (e) {
@@ -84,11 +106,11 @@ async function verifyPayment(facilitatorUrl, paymentPayload, reqs) {
   }
 }
 
-async function settlePayment(facilitatorUrl, paymentPayload, reqs) {
+async function settlePayment(facilitatorUrl, paymentPayload, reqs, version = 1) {
   try {
-    const s = await facilitatorCall(facilitatorUrl, "settle", paymentPayload, reqs);
+    const s = await facilitatorCall(facilitatorUrl, "settle", paymentPayload, reqs, version);
     if (!s.ok || !s.body.success) return { ok: false, reason: s.body.errorReason || "Settlement failed" };
-    return { ok: true, tx: s.body.transaction, network: s.body.network || X402_NETWORK, payer: s.body.payer };
+    return { ok: true, tx: s.body.transaction, network: s.body.network || (version === 2 ? "eip155:8453" : X402_NETWORK), payer: s.body.payer };
   } catch (e) {
     return { ok: false, reason: e.message };
   }
@@ -350,6 +372,7 @@ export default {
         payTo,
         facilitator,
         resources: Object.keys(ROUTES).map((p) => `${url.origin}${p}`),
+        freeSampleRoutes: [`${url.origin}/sample/hn`],
         endpoints: Object.entries(ROUTES).map(([path, r]) => ({
           path,
           url: `${url.origin}${path}`,
@@ -390,12 +413,23 @@ export default {
         "## x402 Paid Endpoints",
         ...Object.entries(ROUTES).map(([p, r]) => `- GET ${p}${r.params} — ${r.desc} ($${(Number(r.amt) / 1e6).toFixed(3)} per call)`),
         "",
+        "## Free Sample Route",
+        "- GET /sample/hn — Free 2-item Hacker News sample (same shape as /v1/hn)",
+        "",
         "## Apify MCP Actors (pay-per-result via Apify account, usable from mcp.apify.com)",
         ...APIFY_ACTORS.map((a) => `- ${a}`),
       ];
       return new Response(lines.join("\n") + "\n", {
         headers: { ...CORS_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
       });
+    }
+    if (url.pathname === "/sample/hn") {
+      try {
+        const res = await fetchHn("ai agents", 2);
+        return json({ sample: true, paidEndpoint: `${url.origin}/v1/hn`, ...res });
+      } catch (e) {
+        return json({ error: "Upstream data source failed", detail: e.message }, 502);
+      }
     }
 
     const meta = ROUTES[url.pathname];
@@ -404,20 +438,31 @@ export default {
     const rapidSecret = env.RAPIDAPI_SECRET;
     const isRapid = Boolean(rapidSecret && request.headers.get("X-RapidAPI-Proxy-Secret") === rapidSecret);
     // Canonical resource URL (no query string) so it matches what clients signed and what indexers list.
-    const challenge = build402(`${url.origin}${url.pathname}`, meta, payTo);
-    const reqs = challenge.accepts[0];
+    const resourceUrl = `${url.origin}${url.pathname}`;
+    const challenge = build402(resourceUrl, meta, payTo);
+    const challengeV2 = build402V2(resourceUrl, meta, payTo);
+    const v2Header = btoa(JSON.stringify(challengeV2));
+    const challengeHeaders = { "PAYMENT-REQUIRED": v2Header };
 
+    let version = 1;
+    let reqs = challenge.accepts[0];
     let paymentPayload = null;
     if (!isRapid) {
+      const sigV2 = request.headers.get("PAYMENT-SIGNATURE");
       const xPayment = request.headers.get("X-PAYMENT");
-      if (!xPayment) return json(challenge, 402);
-      try {
-        paymentPayload = decodePayment(xPayment);
-      } catch {
-        return json({ ...challenge, error: "Malformed X-PAYMENT header" }, 402);
+      const rawPayment = sigV2 || xPayment;
+      if (!rawPayment) return json(challenge, 402, challengeHeaders);
+      if (sigV2) {
+        version = 2;
+        reqs = challengeV2.accepts[0];
       }
-      const verified = await verifyPayment(facilitator, paymentPayload, reqs);
-      if (!verified.ok) return json({ ...challenge, error: verified.reason }, 402);
+      try {
+        paymentPayload = decodePayment(rawPayment);
+      } catch {
+        return json({ ...challenge, error: "Malformed payment header" }, 402, challengeHeaders);
+      }
+      const verified = await verifyPayment(facilitator, paymentPayload, reqs, version);
+      if (!verified.ok) return json({ ...challenge, error: verified.reason }, 402, challengeHeaders);
     }
 
     // Fetch data BEFORE settling so callers are never charged for an upstream failure.
@@ -430,9 +475,9 @@ export default {
 
     if (isRapid) return json(data);
 
-    const settled = await settlePayment(facilitator, paymentPayload, reqs);
-    if (!settled.ok) return json({ ...challenge, error: settled.reason }, 402);
+    const settled = await settlePayment(facilitator, paymentPayload, reqs, version);
+    if (!settled.ok) return json({ ...challenge, error: settled.reason }, 402, challengeHeaders);
     const paymentResponse = btoa(JSON.stringify({ success: true, transaction: settled.tx, network: settled.network, payer: settled.payer }));
-    return json(data, 200, { "X-PAYMENT-RESPONSE": paymentResponse });
+    return json(data, 200, { "X-PAYMENT-RESPONSE": paymentResponse, "PAYMENT-RESPONSE": paymentResponse });
   },
 };
