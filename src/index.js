@@ -18,6 +18,7 @@ function json(body, status = 200, extraHeaders = {}) {
 }
 
 function build402(resourceUrl, meta, payTo) {
+  const exampleQueryParams = Object.fromEntries(new URLSearchParams((meta.params || "").replace(/^\?/, "")));
   return {
     x402Version: 1,
     error: "Payment Required",
@@ -39,6 +40,20 @@ function build402(resourceUrl, meta, payTo) {
         extra: { name: "USD Coin", version: "2" },
       },
     ],
+    extensions: {
+      bazaar: {
+        discoverable: true,
+        category: "data-api",
+        info: {
+          input: {
+            type: "http",
+            method: "GET",
+            queryParams: exampleQueryParams,
+          },
+          output: meta.output || { type: "object" },
+        },
+      },
+    },
   };
 }
 

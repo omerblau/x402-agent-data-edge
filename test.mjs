@@ -13,6 +13,8 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
 
   const unpaid = await worker.fetch(new Request("https://edge.example.com/v1/appstore?appId=1232780281"), env);
   assert.equal(unpaid.status, 402);
+  const unpaidJson = await unpaid.json();
+  assert.equal(unpaidJson.extensions?.bazaar?.info?.input?.queryParams?.appId, "1232780281");
 
   const emailRes = await worker.fetch(
     new Request("https://edge.example.com/v1/validate-email?email=test@gmail.com", {
