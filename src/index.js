@@ -286,68 +286,166 @@ const APIFY_ACTORS = [
 const ROUTES = {
   "/v1/jobs": {
     amt: "5000",
+    tag: "Jobs",
     desc: "Normalized live tech & remote jobs (Remotive + Arbeitnow), keyword filtered",
     params: "?q=typescript&limit=25",
     query: { q: qp("string", "Keyword filter on title/company/location"), limit: qp("integer", "Max results (1-100)") },
+    output: { type: "object", properties: { count: { type: "integer" }, jobs: { type: "array", items: { type: "object" } } }, required: ["count", "jobs"] },
     run: (s) => fetchJobs(s.get("q") || "", Number(s.get("limit") || 25)),
   },
   "/v1/news": {
     amt: "2000",
+    tag: "News",
     desc: "Structured Google News RSS articles for any query",
     params: "?q=AI+agents&limit=15",
     query: { q: qp("string", "News search query", true), limit: qp("integer", "Max results (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, items: { type: "array", items: { type: "object" } } }, required: ["count", "items"] },
     run: (s) => fetchNews(s.get("q") || "AI agents", Number(s.get("limit") || 15)),
   },
   "/v1/il-opendata": {
     amt: "5000",
+    tag: "OpenData",
     desc: "Israel government open data (data.gov.il CKAN) dataset search",
     params: "?q=%D7%97%D7%91%D7%A8%D7%95%D7%AA",
     query: { q: qp("string", "Dataset search query (Hebrew or English)"), rows: qp("integer", "Max results (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, results: { type: "array", items: { type: "object" } } }, required: ["count", "results"] },
     run: (s) => fetchIlOpenData(s.get("q") || "חברות", Number(s.get("rows") || 10)),
   },
   "/v1/appstore": {
     amt: "2000",
+    tag: "AppStore",
     desc: "Apple App Store customer reviews & ratings for an app id",
     params: "?appId=1232780281&country=us&page=1",
     query: { appId: qp("string", "Numeric App Store app id", true), country: qp("string", "2-letter store country"), page: qp("integer", "Page 1-10") },
+    output: { type: "object", properties: { appId: { type: "string" }, country: { type: "string" }, count: { type: "integer" }, reviews: { type: "array", items: { type: "object" } } }, required: ["appId", "count", "reviews"] },
     run: (s) => fetchAppStoreReviews(s.get("appId") || "1232780281", s.get("country") || "us", Number(s.get("page") || 1)),
   },
   "/v1/validate-email": {
     amt: "1000",
+    tag: "Verification",
     desc: "Email syntax + live DNS MX deliverability check",
     params: "?email=support@stripe.com",
     query: { email: qp("string", "Email address to validate", true) },
+    output: { type: "object", properties: { email: { type: "string" }, validSyntax: { type: "boolean" }, hasMx: { type: "boolean" }, status: { type: "string" } }, required: ["email", "validSyntax", "hasMx", "status"] },
     run: (s) => validateEmailEdge(s.get("email") || ""),
   },
   "/v1/seo": {
     amt: "2000",
+    tag: "SEO",
     desc: "Live webpage SEO audit: title, meta description, H1 count, status",
     params: "?url=https://www.iana.org/domains/reserved",
     query: { url: qp("string", "Absolute http(s) URL to audit", true) },
+    output: { type: "object", properties: { url: { type: "string" }, statusCode: { type: "integer" }, title: { type: "string" }, metaDescription: { type: "string" }, h1Count: { type: "integer" } }, required: ["url", "statusCode", "title", "h1Count"] },
     run: (s) => fetchSeoAudit(s.get("url") || "https://www.iana.org/domains/reserved"),
   },
   "/v1/hn": {
     amt: "1000",
+    tag: "Research",
     desc: "Hacker News story search (Algolia) with points and links",
     params: "?q=ai+agents&limit=20",
     query: { q: qp("string", "Search query", true), limit: qp("integer", "Max results (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, hits: { type: "array", items: { type: "object" } } }, required: ["count", "hits"] },
     run: (s) => fetchHn(s.get("q") || "ai agents", Number(s.get("limit") || 20)),
   },
   "/v1/sec": {
     amt: "2000",
+    tag: "Finance",
     desc: "SEC EDGAR full-text filing search (Form D, 10-K, 8-K, S-1...)",
     params: "?q=Form+D&forms=D&limit=15",
     query: { q: qp("string", "Full-text query", true), forms: qp("string", "Comma-separated form types"), limit: qp("integer", "Max results (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, filings: { type: "array", items: { type: "object" } } }, required: ["count", "filings"] },
     run: (s) => fetchSecFilings(s.get("q") || '"Form D"', s.get("forms") || "D", Number(s.get("limit") || 15)),
   },
   "/v1/podcasts": {
     amt: "1000",
+    tag: "Media",
     desc: "Apple Podcasts directory search with RSS feed URLs",
     params: "?q=artificial+intelligence&limit=15",
     query: { q: qp("string", "Podcast search term", true), limit: qp("integer", "Max results (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, podcasts: { type: "array", items: { type: "object" } } }, required: ["count", "podcasts"] },
     run: (s) => fetchPodcasts(s.get("q") || "artificial intelligence", Number(s.get("limit") || 15)),
   },
 };
+
+function buildOpenApi(origin) {
+  const paths = {};
+  for (const [path, r] of Object.entries(ROUTES)) {
+    const examples = Object.fromEntries(new URLSearchParams((r.params || "").replace(/^\?/, "")));
+    const operationId = path.replace(/^\/v1\//, "").replace(/[^a-zA-Z0-9]+/g, "_");
+    const parameters = Object.entries(r.query || {}).map(([name, spec]) => {
+      const ex = examples[name];
+      const schema = { type: spec.type };
+      if (ex !== undefined) schema.example = spec.type === "integer" ? Number(ex) : ex;
+      return {
+        name,
+        in: "query",
+        required: Boolean(spec.required),
+        description: spec.description,
+        schema,
+      };
+    });
+    paths[path] = {
+      get: {
+        operationId,
+        summary: r.desc,
+        description: r.desc,
+        tags: [r.tag || "Data"],
+        "x-payment-info": {
+          price: {
+            mode: "fixed",
+            currency: "USD",
+            amount: (Number(r.amt) / 1e6).toFixed(6),
+          },
+          protocols: [{ x402: {} }],
+        },
+        parameters,
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                schema: r.output || { type: "object" },
+              },
+            },
+          },
+          "402": {
+            description: "Payment Required",
+          },
+        },
+      },
+    };
+  }
+  paths["/sample/hn"] = {
+    get: {
+      operationId: "sample_hn",
+      summary: "Free 2-item Hacker News sample (same shape as /v1/hn)",
+      tags: ["Sample"],
+      security: [],
+      responses: {
+        "200": {
+          description: "Free sample response",
+          content: {
+            "application/json": {
+              schema: { type: "object", properties: { sample: { type: "boolean" }, count: { type: "integer" }, hits: { type: "array", items: { type: "object" } } } },
+            },
+          },
+        },
+      },
+    },
+  };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Agent Data Edge (x402)",
+      version: "1.0.0",
+      description: "Zero-proxy structured data APIs for AI agents paid per call in Base USDC via x402: remote jobs, Google News, App Store reviews, email DNS validation, SEO audits, Hacker News, SEC EDGAR filings, podcasts, and Israel open data.",
+      "x-guidance": "All /v1/* GET endpoints are paid via x402 (Base mainnet USDC, $0.001-$0.005/call) and settle only after upstream data succeeds. Pass query parameters per endpoint schema. Use GET /sample/hn for a free sample.",
+      contact: { email: "omerblau@gmail.com" },
+    },
+    servers: [{ url: origin }],
+    paths,
+  };
+}
 
 export default {
   async fetch(request, env = {}) {
@@ -362,6 +460,9 @@ export default {
     }
     if (url.pathname === "/catalog") {
       return json({ service: "x402-agent-data-edge", payTo, routes: Object.keys(ROUTES) });
+    }
+    if (url.pathname === "/openapi.json") {
+      return json(buildOpenApi(url.origin));
     }
     if (url.pathname === "/.well-known/x402.json" || url.pathname === "/.well-known/x402") {
       return json({
@@ -393,6 +494,7 @@ export default {
         baseUrl: url.origin,
         payment: { protocol: "x402", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo },
         discovery: {
+          openapi: `${url.origin}/openapi.json`,
           catalog: `${url.origin}/catalog`,
           x402: `${url.origin}/.well-known/x402.json`,
           llmsTxt: `${url.origin}/llms.txt`,

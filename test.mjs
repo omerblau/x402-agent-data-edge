@@ -54,4 +54,14 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   assert.equal(llms.status, 200);
   const llmsText = await llms.text();
   assert.ok(llmsText.includes("/v1/hn"));
+
+  const openapi = await worker.fetch(new Request("https://edge.example.com/openapi.json"), env);
+  assert.equal(openapi.status, 200);
+  const oa = await openapi.json();
+  assert.equal(oa.openapi, "3.1.0");
+  assert.ok(oa.info["x-guidance"]);
+  assert.equal(oa.paths["/v1/jobs"].get["x-payment-info"].price.amount, "0.005000");
+  assert.ok(oa.paths["/v1/jobs"].get.parameters.length >= 2);
+  assert.ok(oa.paths["/v1/jobs"].get.responses["200"].content["application/json"].schema);
+  assert.deepEqual(oa.paths["/sample/hn"].get.security, []);
 });
