@@ -17,8 +17,56 @@ function json(body, status = 200, extraHeaders = {}) {
   return Response.json(body, { status, headers: { ...CORS_HEADERS, ...extraHeaders } });
 }
 
-function build402(resourceUrl, meta, payTo) {
+function buildBazaarExtension(meta) {
   const exampleQueryParams = Object.fromEntries(new URLSearchParams((meta.params || "").replace(/^\?/, "")));
+  const queryProps = {};
+  const requiredParams = [];
+  for (const [name, spec] of Object.entries(meta.query || {})) {
+    queryProps[name] = { type: spec.type, description: spec.description };
+    if (spec.required) requiredParams.push(name);
+  }
+  const outputSchema = meta.output || { type: "object" };
+  return {
+    bazaar: {
+      discoverable: true,
+      category: "data-api",
+      info: {
+        input: {
+          type: "http",
+          method: "GET",
+          queryParams: exampleQueryParams,
+        },
+        output: {
+          type: "json",
+          example: outputSchema,
+        },
+      },
+      schema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: {
+          input: {
+            type: "object",
+            properties: {
+              type: { type: "string", const: "http" },
+              method: { type: "string", const: "GET" },
+              queryParams: {
+                type: "object",
+                properties: queryProps,
+                ...(requiredParams.length ? { required: requiredParams } : {}),
+              },
+            },
+            required: ["type", "method"],
+          },
+          output: outputSchema,
+        },
+        required: ["input", "output"],
+      },
+    },
+  };
+}
+
+function build402(resourceUrl, meta, payTo) {
   return {
     x402Version: 1,
     error: "Payment Required",
@@ -40,20 +88,7 @@ function build402(resourceUrl, meta, payTo) {
         extra: { name: "USD Coin", version: "2" },
       },
     ],
-    extensions: {
-      bazaar: {
-        discoverable: true,
-        category: "data-api",
-        info: {
-          input: {
-            type: "http",
-            method: "GET",
-            queryParams: exampleQueryParams,
-          },
-          output: meta.output || { type: "object" },
-        },
-      },
-    },
+    extensions: buildBazaarExtension(meta),
   };
 }
 
@@ -76,6 +111,7 @@ function build402V2(resourceUrl, meta, payTo) {
         extra: { name: "USD Coin", version: "2" },
       },
     ],
+    extensions: buildBazaarExtension(meta),
   };
 }
 
