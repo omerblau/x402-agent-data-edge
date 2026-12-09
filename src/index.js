@@ -115,6 +115,13 @@ function build402V2(resourceUrl, meta, payTo) {
   };
 }
 
+function toBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
 function decodePayment(paymentHeader) {
   return JSON.parse(atob(paymentHeader));
 }
@@ -583,7 +590,7 @@ export default {
     const resourceUrl = `${url.origin}${url.pathname}`;
     const challenge = build402(resourceUrl, meta, payTo);
     const challengeV2 = build402V2(resourceUrl, meta, payTo);
-    const v2Header = btoa(JSON.stringify(challengeV2));
+    const v2Header = toBase64(JSON.stringify(challengeV2));
     const challengeHeaders = { "PAYMENT-REQUIRED": v2Header };
 
     let version = 1;
@@ -619,7 +626,7 @@ export default {
 
     const settled = await settlePayment(facilitator, paymentPayload, reqs, version);
     if (!settled.ok) return json({ ...challenge, error: settled.reason }, 402, challengeHeaders);
-    const paymentResponse = btoa(JSON.stringify({ success: true, transaction: settled.tx, network: settled.network, payer: settled.payer }));
+    const paymentResponse = toBase64(JSON.stringify({ success: true, transaction: settled.tx, network: settled.network, payer: settled.payer }));
     return json(data, 200, { "X-PAYMENT-RESPONSE": paymentResponse, "PAYMENT-RESPONSE": paymentResponse });
   },
 };

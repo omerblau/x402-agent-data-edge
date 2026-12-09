@@ -83,3 +83,18 @@ test("x402 v2 PAYMENT-REQUIRED / PAYMENT-SIGNATURE dual support + /sample/hn", a
     globalThis.fetch = realFetch;
   }
 });
+
+test("all 9 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
+  const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b" };
+  const routes = ["/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email", "/v1/seo", "/v1/hn", "/v1/sec", "/v1/podcasts"];
+  for (const path of routes) {
+    const res = await worker.fetch(new Request(`https://edge.example.com${path}`), env);
+    assert.equal(res.status, 402, `${path} did not return 402`);
+    const body = await res.json();
+    assert.ok(Object.keys(body.extensions?.bazaar?.info?.input?.queryParams || {}).length > 0, `${path} missing bazaar example queryParams`);
+    const hdr = res.headers.get("PAYMENT-REQUIRED");
+    assert.ok(hdr, `${path} missing PAYMENT-REQUIRED header`);
+    const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(hdr), (c) => c.charCodeAt(0))));
+    assert.equal(decoded.x402Version, 2);
+  }
+});
