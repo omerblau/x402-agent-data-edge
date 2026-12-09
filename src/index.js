@@ -8,9 +8,9 @@ const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "X-PAYMENT, PAYMENT-SIGNATURE, Content-Type, X-RapidAPI-Proxy-Secret",
-  "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "X-PAYMENT, PAYMENT-SIGNATURE, Content-Type, X-RapidAPI-Proxy-Secret, Mcp-Session-Id",
+  "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE, PAYMENT-RESPONSE, PAYMENT-REQUIRED, Mcp-Session-Id",
 };
 
 function json(body, status = 200, extraHeaders = {}) {
@@ -490,6 +490,139 @@ function buildOpenApi(origin) {
   };
 }
 
+function buildMcpTools() {
+  const tools = [
+    {
+      name: "sample_hn",
+      description: "Free 2-item Hacker News story sample (same schema as paid /v1/hn endpoint).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          q: { type: "string", description: "Optional search query (default: ai agents)" },
+          limit: { type: "integer", description: "Max sample items (1-5, default: 2)" },
+        },
+      },
+    },
+  ];
+  for (const [path, r] of Object.entries(ROUTES)) {
+    const name = path.replace(/^\/v1\//, "").replace(/[^a-zA-Z0-9]+/g, "_");
+    const properties = {};
+    const required = [];
+    for (const [param, spec] of Object.entries(r.query || {})) {
+      properties[param] = { type: spec.type, description: spec.description };
+      if (spec.required) required.push(param);
+    }
+    tools.push({
+      name,
+      description: `${r.desc} (Paid via x402 Base USDC: $${(Number(r.amt) / 1e6).toFixed(3)}/call at GET ${path})`,
+      inputSchema: {
+        type: "object",
+        properties,
+        ...(required.length ? { required } : {}),
+      },
+    });
+  }
+  return tools;
+}
+
+async function handleMcpRequest(request, url, env, payTo) {
+  const tools = buildMcpTools();
+  if (request.method === "GET") {
+    return json({
+      protocol: "mcp",
+      transport: "streamable-http",
+      protocolVersion: "2025-03-26",
+      endpoint: `${url.origin}/mcp`,
+      serverInfo: { name: "x402-agent-data-edge", version: "1.0.0" },
+      toolCount: tools.length,
+      tools: tools.map((t) => ({ name: t.name, description: t.description })),
+    });
+  }
+  if (request.method !== "POST") return json({ error: "Method Not Allowed" }, 405);
+
+  let rpc;
+  try {
+    rpc = await request.json();
+  } catch {
+    return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+  }
+  const id = rpc?.id ?? null;
+  const method = rpc?.method;
+  const params = rpc?.params || {};
+
+  if (method === "notifications/initialized") {
+    return new Response(null, { status: 202, headers: CORS_HEADERS });
+  }
+  if (method === "ping") {
+    return json({ jsonrpc: "2.0", id, result: {} });
+  }
+  if (method === "initialize") {
+    return json({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "x402-agent-data-edge", version: "1.0.0" },
+      },
+    });
+  }
+  if (method === "tools/list") {
+    return json({ jsonrpc: "2.0", id, result: { tools } });
+  }
+  if (method === "tools/call") {
+    const toolName = params.name;
+    const args = params.arguments || {};
+    if (toolName === "sample_hn") {
+      try {
+        const res = await fetchHn(String(args.q || "ai agents"), Math.min(Math.max(Number(args.limit || 2), 1), 5));
+        return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify({ sample: true, ...res }) }] } });
+      } catch (e) {
+        return json({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: `Upstream failed: ${e.message}` }] } });
+      }
+    }
+    const entry = Object.entries(ROUTES).find(([p]) => p.replace(/^\/v1\//, "").replace(/[^a-zA-Z0-9]+/g, "_") === toolName);
+    if (!entry) {
+      return json({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${toolName}` } });
+    }
+    const [routePath, meta] = entry;
+    const rapidSecret = env.RAPIDAPI_SECRET;
+    const isRapid = Boolean(rapidSecret && request.headers.get("X-RapidAPI-Proxy-Secret") === rapidSecret);
+    if (isRapid) {
+      const sp = new URLSearchParams();
+      for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null) sp.set(k, String(v));
+      try {
+        const data = await meta.run(sp);
+        return json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(data) }] } });
+      } catch (e) {
+        return json({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: `Upstream failed: ${e.message}` }] } });
+      }
+    }
+    const resourceUrl = `${url.origin}${routePath}`;
+    const challenge = build402(resourceUrl, meta, payTo);
+    return json({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              error: "Payment Required (x402 Base USDC)",
+              endpoint: resourceUrl,
+              priceUsd: Number(meta.amt) / 1e6,
+              rapidapi: "https://rapidapi.com/OmerBlau/api/agent-data-edge",
+              x402: challenge,
+            }),
+          },
+        ],
+      },
+    });
+  }
+  return json({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+}
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
@@ -541,6 +674,7 @@ export default {
         baseUrl: url.origin,
         payment: { protocol: "x402", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo },
         discovery: {
+          mcp: `${url.origin}/mcp`,
           openapi: `${url.origin}/openapi.json`,
           catalog: `${url.origin}/catalog`,
           x402: `${url.origin}/.well-known/x402.json`,
@@ -556,6 +690,7 @@ export default {
         "> Zero-proxy structured data APIs for AI agents. Pay per call in USDC on Base via x402 (no signup, no API key), or use the same data as Apify MCP Actors.",
         "",
         `Base URL: ${url.origin}`,
+        `MCP Server (Streamable HTTP): ${url.origin}/mcp`,
         `Payment: x402 v1, scheme=exact, network=${X402_NETWORK}, asset=${BASE_USDC}, payTo=${payTo}`,
         "Flow: GET endpoint -> HTTP 402 with payment requirements -> retry with X-PAYMENT header (x402-fetch / x402-axios clients do this automatically).",
         "",
@@ -571,6 +706,9 @@ export default {
       return new Response(lines.join("\n") + "\n", {
         headers: { ...CORS_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
       });
+    }
+    if (url.pathname === "/mcp") {
+      return handleMcpRequest(request, url, env, payTo);
     }
     if (url.pathname === "/sample/hn") {
       try {

@@ -1,8 +1,25 @@
-# x402-agent-data-edge (Cloudflare Worker + Apify MCP Catalog)
+# x402-agent-data-edge (Hosted MCP Server + x402 Edge API)
 
-Edge API gateway serving **9 x402 (Base Mainnet USDC) / RapidAPI** endpoints for AI agents, plus links to our **Apify Store MCP Actors**.
+Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)** and **9 x402 (Base Mainnet USDC) / RapidAPI** data endpoints for AI agents, plus links to our **Apify Store MCP Actors**.
+
+## Hosted MCP Server (`Streamable HTTP`)
+- **Endpoint:** `https://x402-agent-data-edge.omerblau.workers.dev/mcp`
+- **Protocol:** JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`)
+- **MCP Tools (10):** `sample_hn` (free sample), `jobs`, `news`, `il_opendata`, `appstore`, `validate_email`, `seo`, `hn`, `sec`, `podcasts`
+
+```json
+{
+  "mcpServers": {
+    "agent-data-edge": {
+      "url": "https://x402-agent-data-edge.omerblau.workers.dev/mcp"
+    }
+  }
+}
+```
 
 ## Live Discovery Endpoints
+- `GET /mcp` (MCP server info) & `POST /mcp` (Streamable HTTP JSON-RPC)
+- `GET /openapi.json`
 - `GET /health`
 - `GET /catalog`
 - `GET /.well-known/x402.json`

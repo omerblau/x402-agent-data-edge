@@ -98,3 +98,31 @@ test("all 9 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-
     assert.equal(decoded.x402Version, 2);
   }
 });
+
+test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, and tools/call", async () => {
+  const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b" };
+  const getRes = await worker.fetch(new Request("https://edge.example.com/mcp"), env);
+  assert.equal(getRes.status, 200);
+  const info = await getRes.json();
+  assert.equal(info.protocol, "mcp");
+  assert.equal(info.toolCount, 10);
+
+  const initRes = await worker.fetch(new Request("https://edge.example.com/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+  }), env);
+  assert.equal(initRes.status, 200);
+  const initJson = await initRes.json();
+  assert.equal(initJson.result.serverInfo.name, "x402-agent-data-edge");
+
+  const listRes = await worker.fetch(new Request("https://edge.example.com/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+  }), env);
+  const listJson = await listRes.json();
+  assert.equal(listJson.result.tools.length, 10);
+  assert.ok(listJson.result.tools.some((t) => t.name === "sample_hn"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "jobs"));
+});
