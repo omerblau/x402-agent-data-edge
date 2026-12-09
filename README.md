@@ -38,6 +38,10 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)** and **9 x402
 | `/v1/hn` | Hacker News Algolia story & trend search | `1000` (`$0.001`) |
 | `/v1/sec` | SEC EDGAR full-text filings & Form D search | `2000` (`$0.002`) |
 | `/v1/podcasts` | Apple Podcasts directory & RSS feed search | `1000` (`$0.001`) |
+| `/v1/markdown` | URL → clean LLM-ready Markdown & metadata reader | `2000` (`$0.002`) |
+| `/v1/domain` | Live DNS (A/AAAA/MX/TXT/NS), SPF/DMARC & RDAP intel | `2000` (`$0.002`) |
+| `/v1/github` | GitHub repository search (stars, forks, license, topics) | `1000` (`$0.001`) |
+| `/v1/arxiv` | arXiv research paper search with abstracts & PDF links | `1000` (`$0.001`) |
 
 ## Apify Store MCP Actors (`omerblau`)
 - [ats-remote-jobs-mcp](https://apify.com/omerblau/ats-remote-jobs-mcp) (Live)

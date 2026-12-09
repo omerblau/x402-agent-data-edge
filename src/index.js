@@ -312,6 +312,148 @@ async function fetchIlOpenData(q = "חברות", rows = 10) {
   return { count: d.result?.count || 0, results: d.result?.results || [] };
 }
 
+function decodeHtmlEntities(str) {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ");
+}
+
+async function fetchMarkdown(targetUrl = "https://www.iana.org/domains/reserved", maxChars = 12000) {
+  let parsed;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    throw new Error("Invalid URL");
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Only http(s) URLs are supported");
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|\[::1\])/i.test(parsed.hostname)) {
+    throw new Error("Private network hosts are not allowed");
+  }
+  const res = await fetch(parsed.toString(), { headers: { "User-Agent": "x402-agent-data-edge/1.0", Accept: "text/html,application/xhtml+xml,text/plain" } });
+  if (!res.ok) throw new Error(`Target returned HTTP ${res.status}`);
+  const html = await res.text();
+  const title = decodeHtmlEntities((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim());
+  const description = decodeHtmlEntities(
+    (
+      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)?.[1] ||
+      html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i)?.[1] ||
+      ""
+    ).trim()
+  );
+  const canonical = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']*)["']/i)?.[1] || parsed.toString();
+  const body = html.match(/<main[^>]*>([\s\S]*?)<\/main>/i)?.[1] || html.match(/<article[^>]*>([\s\S]*?)<\/article>/i)?.[1] || html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1] || html;
+  let md = body
+    .replace(/<(script|style|noscript|svg|nav|footer|iframe)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, txt) => `\n\n${"#".repeat(Number(lvl))} ${txt.replace(/<[^>]+>/g, "").trim()}\n\n`)
+    .replace(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, txt) => {
+      const cleanTxt = txt.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      return cleanTxt ? `[${cleanTxt}](${href})` : "";
+    })
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, txt) => `\n- ${txt.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()}`)
+    .replace(/<(p|div|br|tr|section)[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+  md = decodeHtmlEntities(md)
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const limit = Math.min(Math.max(Number(maxChars) || 12000, 500), 30000);
+  const truncated = md.length > limit;
+  const markdown = truncated ? md.slice(0, limit) : md;
+  const wordCount = markdown ? markdown.split(/\s+/).length : 0;
+  return { url: parsed.toString(), statusCode: res.status, title, description, canonical, wordCount, truncated, markdown };
+}
+
+async function dohQuery(name, type) {
+  const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`, {
+    headers: { Accept: "application/dns-json" },
+  });
+  if (!res.ok) return [];
+  const d = await res.json();
+  return (d.Answer || []).map((a) => a.data);
+}
+
+async function fetchDomainIntel(rawDomain = "stripe.com") {
+  const domain = rawDomain.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/\.$/, "");
+  if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)) throw new Error("Invalid domain");
+  const [a, aaaa, mx, txt, ns, dmarcTxt, rdap] = await Promise.all([
+    dohQuery(domain, "A"),
+    dohQuery(domain, "AAAA"),
+    dohQuery(domain, "MX"),
+    dohQuery(domain, "TXT"),
+    dohQuery(domain, "NS"),
+    dohQuery(`_dmarc.${domain}`, "TXT"),
+    fetch(`https://rdap.org/domain/${encodeURIComponent(domain)}`, { headers: { Accept: "application/rdap+json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  ]);
+  const spf = txt.find((t) => /v=spf1/i.test(t)) || null;
+  const dmarc = dmarcTxt.find((t) => /v=dmarc1/i.test(t)) || null;
+  const events = Object.fromEntries((rdap?.events || []).map((e) => [e.eventAction, e.eventDate]));
+  return {
+    domain,
+    dns: { a, aaaa, mx, ns, txt },
+    emailSecurity: { hasMx: mx.length > 0, hasSpf: Boolean(spf), spf, hasDmarc: Boolean(dmarc), dmarc },
+    rdap: rdap
+      ? {
+          status: rdap.status || [],
+          registeredAt: events.registration || null,
+          expiresAt: events.expiration || null,
+          lastChangedAt: events["last changed"] || null,
+        }
+      : null,
+  };
+}
+
+async function fetchGithubRepos(q = "mcp server", sort = "stars", limit = 15) {
+  const safeSort = ["stars", "forks", "updated"].includes(sort) ? sort : "stars";
+  const perPage = Math.min(Math.max(Number(limit) || 15, 1), 30);
+  const res = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=${safeSort}&order=desc&per_page=${perPage}`, {
+    headers: { "User-Agent": "x402-agent-data-edge/1.0", Accept: "application/vnd.github+json" },
+  });
+  if (!res.ok) throw new Error(`GitHub API returned HTTP ${res.status}`);
+  const d = await res.json();
+  const repos = (d.items || []).map((r) => ({
+    fullName: r.full_name,
+    description: r.description || "",
+    url: r.html_url,
+    language: r.language || null,
+    stars: r.stargazers_count || 0,
+    forks: r.forks_count || 0,
+    openIssues: r.open_issues_count || 0,
+    license: r.license?.spdx_id || null,
+    topics: r.topics || [],
+    updatedAt: r.pushed_at || r.updated_at || null,
+  }));
+  return { totalCount: d.total_count || 0, count: repos.length, repos };
+}
+
+async function fetchArxivPapers(q = "ai agents", limit = 15) {
+  const maxResults = Math.min(Math.max(Number(limit) || 15, 1), 30);
+  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${maxResults}&sortBy=submittedDate&sortOrder=descending`;
+  const res = await fetch(url, { headers: { "User-Agent": "x402-agent-data-edge/1.0" } });
+  if (!res.ok) throw new Error(`arXiv API returned HTTP ${res.status}`);
+  const xml = await res.text();
+  const papers = [];
+  for (const m of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)) {
+    const b = m[1];
+    const absUrl = (b.match(/<id>([\s\S]*?)<\/id>/i)?.[1] || "").trim();
+    const id = absUrl.split("/abs/")[1] || absUrl;
+    const title = decodeHtmlEntities((b.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim());
+    const summary = decodeHtmlEntities((b.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] || "").replace(/\s+/g, " ").trim());
+    const published = (b.match(/<published>([\s\S]*?)<\/published>/i)?.[1] || "").trim();
+    const updated = (b.match(/<updated>([\s\S]*?)<\/updated>/i)?.[1] || "").trim();
+    const authors = [...b.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/gi)].map((a) => a[1].trim());
+    const categories = [...b.matchAll(/<category[^>]+term=["']([^"']+)["']/gi)].map((c) => c[1]);
+    const pdfUrl = b.match(/<link[^>]+title=["']pdf["'][^>]+href=["']([^"']+)["']/i)?.[1] || absUrl.replace("/abs/", "/pdf/");
+    if (title) papers.push({ id, title, summary, authors, published, updated, categories, absUrl, pdfUrl });
+  }
+  return { count: papers.length, papers };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -407,6 +549,42 @@ const ROUTES = {
     query: { q: qp("string", "Podcast search term", true), limit: qp("integer", "Max results (1-50)") },
     output: { type: "object", properties: { count: { type: "integer" }, podcasts: { type: "array", items: { type: "object" } } }, required: ["count", "podcasts"] },
     run: (s) => fetchPodcasts(s.get("q") || "artificial intelligence", Number(s.get("limit") || 15)),
+  },
+  "/v1/markdown": {
+    amt: "2000",
+    tag: "Tools",
+    desc: "Fetch any public webpage and extract clean LLM-ready Markdown + metadata",
+    params: "?url=https://www.iana.org/domains/reserved&maxChars=8000",
+    query: { url: qp("string", "Absolute http(s) URL to convert to Markdown", true), maxChars: qp("integer", "Max characters (500-30000)") },
+    output: { type: "object", properties: { url: { type: "string" }, title: { type: "string" }, wordCount: { type: "integer" }, markdown: { type: "string" } }, required: ["url", "title", "markdown"] },
+    run: (s) => fetchMarkdown(s.get("url") || "https://www.iana.org/domains/reserved", Number(s.get("maxChars") || 12000)),
+  },
+  "/v1/domain": {
+    amt: "2000",
+    tag: "Verification",
+    desc: "Live domain DNS (A/AAAA/MX/TXT/NS), SPF/DMARC email security, and RDAP registration intel",
+    params: "?domain=stripe.com",
+    query: { domain: qp("string", "Domain name to inspect (e.g. stripe.com)", true) },
+    output: { type: "object", properties: { domain: { type: "string" }, dns: { type: "object" }, emailSecurity: { type: "object" }, rdap: { type: "object" } }, required: ["domain", "dns", "emailSecurity"] },
+    run: (s) => fetchDomainIntel(s.get("domain") || "stripe.com"),
+  },
+  "/v1/github": {
+    amt: "1000",
+    tag: "Research",
+    desc: "GitHub repository search with stars, forks, license, topics, and latest push",
+    params: "?q=mcp+server&sort=stars&limit=15",
+    query: { q: qp("string", "GitHub search query", true), sort: qp("string", "Sort by stars, forks, or updated"), limit: qp("integer", "Max results (1-30)") },
+    output: { type: "object", properties: { totalCount: { type: "integer" }, count: { type: "integer" }, repos: { type: "array", items: { type: "object" } } }, required: ["count", "repos"] },
+    run: (s) => fetchGithubRepos(s.get("q") || "mcp server", s.get("sort") || "stars", Number(s.get("limit") || 15)),
+  },
+  "/v1/arxiv": {
+    amt: "1000",
+    tag: "Research",
+    desc: "arXiv research paper search with abstracts, authors, categories, and PDF links",
+    params: "?q=ai+agents&limit=10",
+    query: { q: qp("string", "Research topic or keyword query", true), limit: qp("integer", "Max results (1-30)") },
+    output: { type: "object", properties: { count: { type: "integer" }, papers: { type: "array", items: { type: "object" } } }, required: ["count", "papers"] },
+    run: (s) => fetchArxivPapers(s.get("q") || "ai agents", Number(s.get("limit") || 15)),
   },
 };
 

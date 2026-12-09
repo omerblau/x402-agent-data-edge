@@ -84,9 +84,13 @@ test("x402 v2 PAYMENT-REQUIRED / PAYMENT-SIGNATURE dual support + /sample/hn", a
   }
 });
 
-test("all 9 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
+test("all 13 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
   const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b" };
-  const routes = ["/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email", "/v1/seo", "/v1/hn", "/v1/sec", "/v1/podcasts"];
+  const routes = [
+    "/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email",
+    "/v1/seo", "/v1/hn", "/v1/sec", "/v1/podcasts",
+    "/v1/markdown", "/v1/domain", "/v1/github", "/v1/arxiv",
+  ];
   for (const path of routes) {
     const res = await worker.fetch(new Request(`https://edge.example.com${path}`), env);
     assert.equal(res.status, 402, `${path} did not return 402`);
@@ -105,7 +109,7 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
   assert.equal(getRes.status, 200);
   const info = await getRes.json();
   assert.equal(info.protocol, "mcp");
-  assert.equal(info.toolCount, 10);
+  assert.equal(info.toolCount, 14);
 
   const initRes = await worker.fetch(new Request("https://edge.example.com/mcp", {
     method: "POST",
@@ -122,7 +126,8 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   }), env);
   const listJson = await listRes.json();
-  assert.equal(listJson.result.tools.length, 10);
+  assert.equal(listJson.result.tools.length, 14);
   assert.ok(listJson.result.tools.some((t) => t.name === "sample_hn"));
-  assert.ok(listJson.result.tools.some((t) => t.name === "jobs"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "markdown"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "arxiv"));
 });
