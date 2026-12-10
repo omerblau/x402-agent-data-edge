@@ -42,6 +42,10 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)** and **9 x402
 | `/v1/domain` | Live DNS (A/AAAA/MX/TXT/NS), SPF/DMARC & RDAP intel | `2000` (`$0.002`) |
 | `/v1/github` | GitHub repository search (stars, forks, license, topics) | `1000` (`$0.001`) |
 | `/v1/arxiv` | arXiv research paper search with abstracts & PDF links | `1000` (`$0.001`) |
+| `/v1/fx` | Live ECB foreign exchange currency rates | `1000` (`$0.001`) |
+| `/v1/crypto` | Live crypto prices, 24h change & market cap (CoinGecko) | `1000` (`$0.001`) |
+| `/v1/npm` | npm package latest version, license & weekly downloads | `1000` (`$0.001`) |
+| `/v1/pypi` | PyPI Python package version, summary & dependencies | `1000` (`$0.001`) |
 
 ## Apify Store MCP Actors (`omerblau`)
 - [ats-remote-jobs-mcp](https://apify.com/omerblau/ats-remote-jobs-mcp) (Live)

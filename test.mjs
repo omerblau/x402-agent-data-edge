@@ -43,7 +43,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const x402Manifest = await worker.fetch(new Request("https://edge.example.com/.well-known/x402.json"), env);
   assert.equal(x402Manifest.status, 200);
   const xm = await x402Manifest.json();
-  assert.equal(xm.endpoints.length, 13);
+  assert.equal(xm.endpoints.length, 17);
 
   const agentCard = await worker.fetch(new Request("https://edge.example.com/.well-known/agent.json"), env);
   assert.equal(agentCard.status, 200);

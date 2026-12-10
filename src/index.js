@@ -454,6 +454,68 @@ async function fetchArxivPapers(q = "ai agents", limit = 15) {
   return { count: papers.length, papers };
 }
 
+async function fetchFxRates(base = "USD", symbols = "EUR,GBP,ILS,JPY") {
+  const b = base.trim().toUpperCase().replace(/[^A-Z]/g, "") || "USD";
+  const s = symbols.trim().toUpperCase().replace(/[^A-Z,]/g, "");
+  const qs = s ? `?base=${encodeURIComponent(b)}&symbols=${encodeURIComponent(s)}` : `?base=${encodeURIComponent(b)}`;
+  const res = await fetch(`https://api.frankfurter.dev/v1/latest${qs}`, { headers: { "User-Agent": "x402-agent-data-edge/1.0" } });
+  if (!res.ok) throw new Error(`FX API returned HTTP ${res.status}`);
+  const d = await res.json();
+  return { base: d.base, date: d.date, rates: d.rates || {} };
+}
+
+async function fetchCryptoPrices(ids = "bitcoin,ethereum,solana", vs = "usd") {
+  const cleanIds = ids.trim().toLowerCase().replace(/[^a-z0-9,-]/g, "") || "bitcoin,ethereum,solana";
+  const cleanVs = vs.trim().toLowerCase().replace(/[^a-z,]/g, "") || "usd";
+  const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cleanIds)}&vs_currencies=${encodeURIComponent(cleanVs)}&include_24hr_change=true&include_market_cap=true`;
+  const res = await fetch(url, { headers: { "User-Agent": "x402-agent-data-edge/1.0", Accept: "application/json" } });
+  if (!res.ok) throw new Error(`Crypto API returned HTTP ${res.status}`);
+  const d = await res.json();
+  return { vs: cleanVs, count: Object.keys(d).length, prices: d };
+}
+
+async function fetchNpmPackage(pkg = "typescript") {
+  const clean = pkg.trim();
+  if (!/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i.test(clean)) throw new Error("Invalid npm package name");
+  const [regRes, dlRes] = await Promise.all([
+    fetch(`https://registry.npmjs.org/${encodeURIComponent(clean)}/latest`, { headers: { Accept: "application/json" } }),
+    fetch(`https://api.npmjs.org/downloads/point/last-week/${encodeURIComponent(clean)}`, { headers: { Accept: "application/json" } }),
+  ]);
+  if (!regRes.ok) throw new Error(`npm registry returned HTTP ${regRes.status}`);
+  const r = await regRes.json();
+  const dl = dlRes.ok ? await dlRes.json() : {};
+  return {
+    name: r.name,
+    version: r.version,
+    description: r.description || "",
+    license: r.license || null,
+    homepage: r.homepage || null,
+    repository: typeof r.repository === "string" ? r.repository : r.repository?.url || null,
+    weeklyDownloads: dl.downloads ?? null,
+    dependenciesCount: Object.keys(r.dependencies || {}).length,
+  };
+}
+
+async function fetchPypiPackage(pkg = "fastapi") {
+  const clean = pkg.trim();
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(clean)) throw new Error("Invalid PyPI package name");
+  const res = await fetch(`https://pypi.org/pypi/${encodeURIComponent(clean)}/json`, { headers: { Accept: "application/json" } });
+  if (!res.ok) throw new Error(`PyPI API returned HTTP ${res.status}`);
+  const d = await res.json();
+  const info = d.info || {};
+  return {
+    name: info.name,
+    version: info.version,
+    summary: info.summary || "",
+    author: info.author || info.author_email || "",
+    license: info.license || null,
+    requiresPython: info.requires_python || null,
+    homePage: info.home_page || info.project_urls?.Homepage || null,
+    packageUrl: info.package_url || null,
+    dependenciesCount: (info.requires_dist || []).length,
+  };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -585,6 +647,42 @@ const ROUTES = {
     query: { q: qp("string", "Research topic or keyword query", true), limit: qp("integer", "Max results (1-30)") },
     output: { type: "object", properties: { count: { type: "integer" }, papers: { type: "array", items: { type: "object" } } }, required: ["count", "papers"] },
     run: (s) => fetchArxivPapers(s.get("q") || "ai agents", Number(s.get("limit") || 15)),
+  },
+  "/v1/fx": {
+    amt: "1000",
+    tag: "Finance",
+    desc: "Live ECB foreign exchange currency rates for any base currency",
+    params: "?base=USD&symbols=EUR,GBP,ILS,JPY",
+    query: { base: qp("string", "3-letter ISO base currency (e.g. USD)", true), symbols: qp("string", "Comma-separated target currencies") },
+    output: { type: "object", properties: { base: { type: "string" }, date: { type: "string" }, rates: { type: "object" } }, required: ["base", "rates"] },
+    run: (s) => fetchFxRates(s.get("base") || "USD", s.get("symbols") || "EUR,GBP,ILS,JPY"),
+  },
+  "/v1/crypto": {
+    amt: "1000",
+    tag: "Finance",
+    desc: "Live cryptocurrency prices, 24h change, and market cap (CoinGecko)",
+    params: "?ids=bitcoin,ethereum,solana&vs=usd",
+    query: { ids: qp("string", "Comma-separated CoinGecko coin ids", true), vs: qp("string", "Quote currency (e.g. usd, eur)") },
+    output: { type: "object", properties: { vs: { type: "string" }, count: { type: "integer" }, prices: { type: "object" } }, required: ["vs", "count", "prices"] },
+    run: (s) => fetchCryptoPrices(s.get("ids") || "bitcoin,ethereum,solana", s.get("vs") || "usd"),
+  },
+  "/v1/npm": {
+    amt: "1000",
+    tag: "Developer",
+    desc: "npm package latest version, license, repository, and weekly download stats",
+    params: "?pkg=typescript",
+    query: { pkg: qp("string", "npm package name (e.g. typescript or @types/node)", true) },
+    output: { type: "object", properties: { name: { type: "string" }, version: { type: "string" }, weeklyDownloads: { type: "integer" } }, required: ["name", "version"] },
+    run: (s) => fetchNpmPackage(s.get("pkg") || "typescript"),
+  },
+  "/v1/pypi": {
+    amt: "1000",
+    tag: "Developer",
+    desc: "PyPI Python package latest version, summary, requires_python, and dependency count",
+    params: "?pkg=fastapi",
+    query: { pkg: qp("string", "PyPI package name (e.g. fastapi)", true) },
+    output: { type: "object", properties: { name: { type: "string" }, version: { type: "string" }, summary: { type: "string" } }, required: ["name", "version"] },
+    run: (s) => fetchPypiPackage(s.get("pkg") || "fastapi"),
   },
 };
 
