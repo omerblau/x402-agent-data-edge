@@ -464,14 +464,37 @@ async function fetchFxRates(base = "USD", symbols = "EUR,GBP,ILS,JPY") {
   return { base: d.base, date: d.date, rates: d.rates || {} };
 }
 
+const CRYPTO_ALIASES = {
+  bitcoin: "BTC",
+  ethereum: "ETH",
+  solana: "SOL",
+  dogecoin: "DOGE",
+  ripple: "XRP",
+  cardano: "ADA",
+  chainlink: "LINK",
+  avalanche: "AVAX",
+  polygon: "POL",
+  litecoin: "LTC",
+  sui: "SUI",
+  base: "ETH",
+};
+
 async function fetchCryptoPrices(ids = "bitcoin,ethereum,solana", vs = "usd") {
-  const cleanIds = ids.trim().toLowerCase().replace(/[^a-z0-9,-]/g, "") || "bitcoin,ethereum,solana";
-  const cleanVs = vs.trim().toLowerCase().replace(/[^a-z,]/g, "") || "usd";
-  const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(cleanIds)}&vs_currencies=${encodeURIComponent(cleanVs)}&include_24hr_change=true&include_market_cap=true`;
-  const res = await fetch(url, { headers: { "User-Agent": "x402-agent-data-edge/1.0", Accept: "application/json" } });
+  const quote = (vs.trim().toUpperCase().replace(/[^A-Z]/g, "") || "USD");
+  const rawList = ids.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 20);
+  const res = await fetch(`https://api.coinbase.com/v2/exchange-rates?currency=${encodeURIComponent(quote)}`, {
+    headers: { "User-Agent": "x402-agent-data-edge/1.0", Accept: "application/json" },
+  });
   if (!res.ok) throw new Error(`Crypto API returned HTTP ${res.status}`);
   const d = await res.json();
-  return { vs: cleanVs, count: Object.keys(d).length, prices: d };
+  const rates = d.data?.rates || {};
+  const prices = {};
+  for (const key of rawList.length ? rawList : ["bitcoin", "ethereum", "solana"]) {
+    const sym = CRYPTO_ALIASES[key] || key.toUpperCase();
+    const inv = Number(rates[sym]);
+    if (inv > 0) prices[key] = { symbol: sym, price: Number((1 / inv).toFixed(inv < 0.01 ? 2 : 6)), quote };
+  }
+  return { vs: quote.toLowerCase(), count: Object.keys(prices).length, source: "coinbase", prices };
 }
 
 async function fetchNpmPackage(pkg = "typescript") {
