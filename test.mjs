@@ -43,7 +43,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const x402Manifest = await worker.fetch(new Request("https://edge.example.com/.well-known/x402.json"), env);
   assert.equal(x402Manifest.status, 200);
   const xm = await x402Manifest.json();
-  assert.equal(xm.endpoints.length, 17);
+  assert.equal(xm.endpoints.length, 21);
 
   const agentCard = await worker.fetch(new Request("https://edge.example.com/.well-known/agent.json"), env);
   assert.equal(agentCard.status, 200);
@@ -64,4 +64,27 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   assert.ok(oa.paths["/v1/jobs"].get.parameters.length >= 2);
   assert.ok(oa.paths["/v1/jobs"].get.responses["200"].content["application/json"].schema);
   assert.deepEqual(oa.paths["/sample/hn"].get.security, []);
+
+  // Verify fixed /v1/jobs?q=typescript returns non-empty results
+  const jobsRes = await worker.fetch(
+    new Request("https://edge.example.com/v1/jobs?q=typescript&limit=5", {
+      headers: { "X-RapidAPI-Proxy-Secret": "test-secret-123" },
+    }),
+    env
+  );
+  assert.equal(jobsRes.status, 200);
+  const jobsJson = await jobsRes.json();
+  assert.ok(jobsJson.count > 0, "Expected /v1/jobs?q=typescript to return jobs");
+
+  // Verify new composite routes
+  const leadRes = await worker.fetch(
+    new Request("https://edge.example.com/v1/lead-enrich?email=support@stripe.com", {
+      headers: { "X-RapidAPI-Proxy-Secret": "test-secret-123" },
+    }),
+    env
+  );
+  assert.equal(leadRes.status, 200);
+  const lj = await leadRes.json();
+  assert.equal(lj.deliverable, true);
+  assert.equal(lj.isRoleAccount, true);
 });

@@ -159,71 +159,291 @@ async function settlePayment(facilitatorUrl, paymentPayload, reqs, version = 1) 
   }
 }
 
+const UA = "Mozilla/5.0 (compatible; AgentDataEdge/1.0; +https://github.com/omerblau/x402-agent-data-edge)";
+
+async function fetchWithTimeout(url, init = {}, ms = 7500) {
+  const headers = { "User-Agent": UA, ...(init.headers || {}) };
+  return fetch(url, { ...init, headers, signal: AbortSignal.timeout(ms) });
+}
+
+function assertSafeHttpUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Invalid URL");
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Only http(s) URLs are supported");
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|\[::1\])/i.test(parsed.hostname)) {
+    throw new Error("Private network hosts are not allowed");
+  }
+  return parsed;
+}
+
 async function fetchJobs(q = "", limit = 25) {
-  const [remotiveRes, arbeitRes] = await Promise.all([
-    fetch("https://remotive.com/api/remote-jobs?limit=50"),
-    fetch("https://www.arbeitnow.com/api/job-board-api"),
+  const max = Math.min(Math.max(Number(limit) || 25, 1), 100);
+  const remUrl = `https://remotive.com/api/remote-jobs?limit=50${q ? `&search=${encodeURIComponent(q)}` : ""}`;
+  const jobicyUrl = `https://jobicy.com/api/v2/remote-jobs?count=50${q ? `&tag=${encodeURIComponent(q)}` : ""}`;
+  const [remRes, jobicyRes, himRes, arbeitRes] = await Promise.allSettled([
+    fetchWithTimeout(remUrl),
+    fetchWithTimeout(jobicyUrl),
+    fetchWithTimeout("https://himalayas.app/jobs/api?limit=50"),
+    fetchWithTimeout("https://www.arbeitnow.com/api/job-board-api"),
   ]);
-  const remotive = remotiveRes.ok ? (await remotiveRes.json()).jobs || [] : [];
-  const arbeit = arbeitRes.ok ? (await arbeitRes.json()).data || [] : [];
-  const ql = q.toLowerCase();
-  const jobs = [
-    ...remotive.map((j) => ({
-      source: "remotive",
-      company: j.company_name,
-      title: j.title,
-      location: j.candidate_required_location || "Remote",
-      postedAt: j.publication_date,
-      applyUrl: j.url,
-    })),
-    ...arbeit.slice(0, 50).map((j) => ({
-      source: "arbeitnow",
-      company: j.company_name,
-      title: j.title,
-      location: j.location || (j.remote ? "Remote" : ""),
-      postedAt: j.created_at ? new Date(j.created_at * 1000).toISOString() : null,
-      applyUrl: j.url,
-    })),
-  ]
-    .filter((j) => !ql || `${j.title} ${j.company} ${j.location}`.toLowerCase().includes(ql))
-    .slice(0, Math.min(limit, 100));
+
+  let fulfilled = 0;
+  const raw = [];
+
+  if (remRes.status === "fulfilled" && remRes.value.ok) {
+    fulfilled++;
+    const d = await remRes.value.json().catch(() => ({}));
+    for (const j of d.jobs || []) {
+      const tags = Array.isArray(j.tags) ? j.tags.join(" ") : "";
+      raw.push({
+        source: "remotive",
+        company: j.company_name || "",
+        title: j.title || "",
+        location: j.candidate_required_location || "Remote",
+        postedAt: j.publication_date || null,
+        applyUrl: j.url || "",
+        _preMatched: Boolean(q),
+        _haystack: `${j.title || ""} ${j.company_name || ""} ${j.candidate_required_location || ""} ${j.category || ""} ${tags}`.toLowerCase(),
+      });
+    }
+  }
+  if (jobicyRes.status === "fulfilled" && jobicyRes.value.ok) {
+    fulfilled++;
+    const d = await jobicyRes.value.json().catch(() => ({}));
+    for (const j of d.jobs || []) {
+      const tags = Array.isArray(j.jobIndustry) ? j.jobIndustry.join(" ") : "";
+      raw.push({
+        source: "jobicy",
+        company: j.companyName || "",
+        title: decodeHtmlEntities(j.jobTitle || ""),
+        location: j.jobGeo || "Remote",
+        postedAt: j.pubDate || null,
+        applyUrl: j.url || "",
+        _preMatched: Boolean(q),
+        _haystack: `${j.jobTitle || ""} ${j.companyName || ""} ${j.jobGeo || ""} ${tags}`.toLowerCase(),
+      });
+    }
+  }
+  if (himRes.status === "fulfilled" && himRes.value.ok) {
+    fulfilled++;
+    const d = await himRes.value.json().catch(() => ({}));
+    for (const j of d.jobs || []) {
+      const loc = Array.isArray(j.locationRestrictions) && j.locationRestrictions.length ? j.locationRestrictions.join(", ") : "Remote";
+      const cats = Array.isArray(j.categories) ? j.categories.join(" ") : "";
+      raw.push({
+        source: "himalayas",
+        company: j.companyName || "",
+        title: j.title || "",
+        location: loc,
+        postedAt: j.pubDate ? new Date(j.pubDate * 1000).toISOString() : null,
+        applyUrl: j.applicationLink || j.guid || "",
+        _preMatched: false,
+        _haystack: `${j.title || ""} ${j.companyName || ""} ${loc} ${cats}`.toLowerCase(),
+      });
+    }
+  }
+  if (arbeitRes.status === "fulfilled" && arbeitRes.value.ok) {
+    fulfilled++;
+    const d = await arbeitRes.value.json().catch(() => ({}));
+    for (const j of (d.data || []).slice(0, 60)) {
+      const tags = Array.isArray(j.tags) ? j.tags.join(" ") : "";
+      const loc = j.location || (j.remote ? "Remote" : "");
+      raw.push({
+        source: "arbeitnow",
+        company: j.company_name || "",
+        title: j.title || "",
+        location: loc,
+        postedAt: j.created_at ? new Date(j.created_at * 1000).toISOString() : null,
+        applyUrl: j.url || "",
+        _preMatched: false,
+        _haystack: `${j.title || ""} ${j.company_name || ""} ${loc} ${tags}`.toLowerCase(),
+      });
+    }
+  }
+
+  if (fulfilled === 0) throw new Error("All job upstreams failed");
+
+  const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const seen = new Set();
+  const jobs = [];
+  for (const item of raw) {
+    const matches = !tokens.length || item._preMatched || tokens.every((t) => item._haystack.includes(t));
+    if (!matches) continue;
+    const key = item.applyUrl || `${item.company}|${item.title}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    jobs.push({
+      source: item.source,
+      company: item.company,
+      title: item.title,
+      location: item.location,
+      postedAt: item.postedAt,
+      applyUrl: item.applyUrl,
+    });
+    if (jobs.length >= max) break;
+  }
   return { count: jobs.length, jobs };
 }
 
-async function fetchNews(q = "AI agents", limit = 20) {
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
-  const res = await fetch(url, { headers: { "User-Agent": "x402-agent-data-edge/1.0" } });
-  if (!res.ok) return { count: 0, items: [] };
-  const xml = await res.text();
+function parseRssItems(xml, max, sourceName) {
   const items = [];
   for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
     const b = m[1];
-    const title = (b.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
-    const link = (b.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "").trim();
+    const title = decodeHtmlEntities((b.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim());
+    const link = (b.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
     const pubDate = (b.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "").trim();
-    if (title && link) items.push({ title, link, publishedAt: pubDate });
-    if (items.length >= Math.min(limit, 50)) break;
+    const publisher = (b.match(/<News:Source>([\s\S]*?)<\/News:Source>/i)?.[1] || b.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || sourceName || "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
+    if (title && link) items.push({ title, link, publishedAt: pubDate, source: publisher });
+    if (items.length >= max) break;
   }
-  return { count: items.length, items };
+  return items;
+}
+
+async function fetchNews(q = "AI agents", limit = 20) {
+  const max = Math.min(Math.max(Number(limit) || 20, 1), 50);
+
+  // Primary: Google News RSS
+  try {
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
+    const res = await fetchWithTimeout(url, { headers: { "Accept-Language": "en-US,en;q=0.9" } });
+    if (res.ok) {
+      const items = parseRssItems(await res.text(), max, "google-news");
+      if (items.length > 0) return { count: items.length, source: "google-news", items };
+    }
+  } catch {}
+
+  // Fallback 1: Bing News RSS
+  try {
+    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`;
+    const res = await fetchWithTimeout(url, { headers: { "Accept-Language": "en-US,en;q=0.9" } });
+    if (res.ok) {
+      const items = parseRssItems(await res.text(), max, "bing-news");
+      if (items.length > 0) return { count: items.length, source: "bing-news", items };
+    }
+  } catch {}
+
+  // Fallback 2: Hacker News Algolia search_by_date
+  try {
+    const res = await fetchWithTimeout(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(q)}&tags=story&hitsPerPage=${max}`);
+    if (res.ok) {
+      const d = await res.json();
+      const items = (d.hits || []).slice(0, max).map((h) => ({
+        title: h.title || "",
+        link: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
+        publishedAt: h.created_at || "",
+        source: "hackernews",
+      })).filter((i) => i.title);
+      if (items.length > 0) return { count: items.length, source: "hackernews", items };
+    }
+  } catch {}
+
+  throw new Error("No news items returned from upstreams");
+}
+
+function parseItunesXmlReviews(xml) {
+  const reviews = [];
+  for (const m of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)) {
+    const b = m[1];
+    const ratingStr = b.match(/<im:rating>([\s\S]*?)<\/im:rating>/i)?.[1];
+    if (!ratingStr) continue;
+    const author = decodeHtmlEntities((b.match(/<author>\s*<name>([\s\S]*?)<\/name>/i)?.[1] || "").trim());
+    const version = (b.match(/<im:version>([\s\S]*?)<\/im:version>/i)?.[1] || "").trim();
+    const title = decodeHtmlEntities((b.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").trim());
+    const content = decodeHtmlEntities((b.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] || "").replace(/<[^>]+>/g, "").trim());
+    const updatedAt = (b.match(/<updated>([\s\S]*?)<\/updated>/i)?.[1] || "").trim() || null;
+    reviews.push({ author, rating: Number(ratingStr || 0), version, title, content, updatedAt });
+  }
+  return reviews;
 }
 
 async function fetchAppStoreReviews(appId = "1232780281", country = "us", page = 1) {
-  const url = `https://itunes.apple.com/${encodeURIComponent(country)}/rss/customerreviews/page=${page}/id=${encodeURIComponent(appId)}/sortby=mostrecent/json`;
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) return { count: 0, reviews: [] };
-  const d = await res.json();
-  const entries = Array.isArray(d?.feed?.entry) ? d.feed.entry : [];
-  const reviews = entries
-    .filter((e) => e && e.author && e["im:rating"])
-    .map((e) => ({
-      author: e.author?.name?.label || "",
-      rating: Number(e["im:rating"]?.label || 0),
-      version: e["im:version"]?.label || "",
-      title: e.title?.label || "",
-      content: e.content?.label || "",
-      updatedAt: e.updated?.label || null,
-    }));
-  return { appId, country, count: reviews.length, reviews };
+  const cleanId = String(appId).trim();
+  const cleanCountry = String(country || "us").trim().toLowerCase();
+  const p = Math.min(Math.max(Number(page) || 1, 1), 10);
+
+  // Primary: iTunes JSON RSS
+  try {
+    const url = `https://itunes.apple.com/${encodeURIComponent(cleanCountry)}/rss/customerreviews/page=${p}/id=${encodeURIComponent(cleanId)}/sortby=mostrecent/json`;
+    const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } });
+    if (res.ok) {
+      const d = await res.json();
+      const entries = Array.isArray(d?.feed?.entry) ? d.feed.entry : [];
+      const reviews = entries
+        .filter((e) => e && e.author && e["im:rating"])
+        .map((e) => ({
+          author: e.author?.name?.label || "",
+          rating: Number(e["im:rating"]?.label || 0),
+          version: e["im:version"]?.label || "",
+          title: e.title?.label || "",
+          content: e.content?.label || "",
+          updatedAt: e.updated?.label || null,
+        }));
+      if (reviews.length > 0) return { appId: cleanId, country: cleanCountry, source: "itunes-rss-json", count: reviews.length, reviews };
+    }
+  } catch {}
+
+  // Fallback 1: iTunes XML RSS
+  try {
+    const xmlUrl = `https://itunes.apple.com/${encodeURIComponent(cleanCountry)}/rss/customerreviews/id=${encodeURIComponent(cleanId)}/sortBy=mostRecent/xml`;
+    const res = await fetchWithTimeout(xmlUrl);
+    if (res.ok) {
+      const reviews = parseItunesXmlReviews(await res.text());
+      if (reviews.length > 0) return { appId: cleanId, country: cleanCountry, source: "itunes-rss-xml", count: reviews.length, reviews };
+    }
+  } catch {}
+
+  // Fallback 2: apps.apple.com JSON-LD + iTunes Lookup metadata
+  let app = null;
+  try {
+    const [htmlRes, lookupRes] = await Promise.allSettled([
+      fetchWithTimeout(`https://apps.apple.com/${encodeURIComponent(cleanCountry)}/app/id${encodeURIComponent(cleanId)}`),
+      fetchWithTimeout(`https://itunes.apple.com/lookup?id=${encodeURIComponent(cleanId)}&country=${encodeURIComponent(cleanCountry)}`),
+    ]);
+    if (htmlRes.status === "fulfilled" && htmlRes.value.ok) {
+      const html = await htmlRes.value.text();
+      for (const m of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+        try {
+          const obj = JSON.parse(m[1]);
+          if (obj["@type"] === "SoftwareApplication") {
+            app = {
+              name: obj.name || "",
+              developer: obj.author?.name || "",
+              ratingValue: obj.aggregateRating?.ratingValue ?? null,
+              reviewCount: obj.aggregateRating?.reviewCount ?? null,
+              category: obj.applicationCategory || "",
+              price: obj.offers?.price ?? null,
+              description: (obj.description || "").slice(0, 500),
+            };
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (!app && lookupRes.status === "fulfilled" && lookupRes.value.ok) {
+      const ld = await lookupRes.value.json().catch(() => ({}));
+      const item = ld.results?.[0];
+      if (item) {
+        app = {
+          name: item.trackName || "",
+          developer: item.artistName || "",
+          ratingValue: item.averageUserRating ?? null,
+          reviewCount: item.userRatingCount ?? null,
+          category: item.primaryGenreName || "",
+          price: item.price ?? null,
+          description: (item.description || "").slice(0, 500),
+        };
+      }
+    }
+  } catch {}
+
+  if (app) {
+    return { appId: cleanId, country: cleanCountry, source: "appstore-metadata", app, count: 0, reviews: [] };
+  }
+  throw new Error("App Store upstreams unavailable");
 }
 
 async function validateEmailEdge(email = "") {
@@ -292,22 +512,46 @@ async function fetchSecFilings(q = '"Form D"', forms = "D", limit = 15) {
 }
 
 async function fetchPodcasts(q = "artificial intelligence", limit = 15) {
-  const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=podcast&limit=${Math.min(limit, 50)}`);
-  if (!res.ok) return { count: 0, podcasts: [] };
-  const d = await res.json();
-  const podcasts = (d.results || []).map((p) => ({
-    podcastId: String(p.trackId || ""),
-    title: p.collectionName || "",
-    author: p.artistName || "",
-    feedUrl: p.feedUrl || "",
-    genre: p.primaryGenreName || "",
-  }));
-  return { count: podcasts.length, podcasts };
+  const max = Math.min(Math.max(Number(limit) || 15, 1), 50);
+
+  // Primary: iTunes Podcast Search
+  try {
+    const res = await fetchWithTimeout(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=podcast&limit=${max}`);
+    if (res.ok) {
+      const d = await res.json();
+      const podcasts = (d.results || []).map((p) => ({
+        podcastId: String(p.trackId || ""),
+        title: p.collectionName || "",
+        author: p.artistName || "",
+        feedUrl: p.feedUrl || "",
+        genre: p.primaryGenreName || "",
+      })).filter((p) => p.title);
+      if (podcasts.length > 0) return { count: podcasts.length, source: "itunes", podcasts };
+    }
+  } catch {}
+
+  // Fallback: fyyd.de public podcast search API
+  try {
+    const res = await fetchWithTimeout(`https://api.fyyd.de/0.2/search/podcast?title=${encodeURIComponent(q)}&count=${max}`);
+    if (res.ok) {
+      const d = await res.json();
+      const podcasts = (d.data || []).slice(0, max).map((p) => ({
+        podcastId: String(p.id || ""),
+        title: p.title || "",
+        author: p.author || "",
+        feedUrl: p.xmlURL || "",
+        genre: "",
+      })).filter((p) => p.title);
+      if (podcasts.length > 0) return { count: podcasts.length, source: "fyyd", podcasts };
+    }
+  } catch {}
+
+  throw new Error("Podcast upstreams returned no results");
 }
 
 async function fetchIlOpenData(q = "חברות", rows = 10) {
-  const r = await fetch(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=${Math.min(rows, 50)}`);
-  if (!r.ok) return { count: 0, results: [] };
+  const r = await fetchWithTimeout(`https://data.gov.il/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=${Math.min(rows, 50)}`);
+  if (!r.ok) throw new Error(`data.gov.il returned HTTP ${r.status}`);
   const d = await r.json();
   return { count: d.result?.count || 0, results: d.result?.results || [] };
 }
@@ -539,6 +783,312 @@ async function fetchPypiPackage(pkg = "fastapi") {
   };
 }
 
+async function probeUrlExists(url) {
+  try {
+    const r = await fetchWithTimeout(url, { method: "HEAD" }, 4000);
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+function extractPageMeta(html, baseUrl) {
+  const title = decodeHtmlEntities((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim());
+  const metaDescription = decodeHtmlEntities(
+    (
+      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)?.[1] ||
+      html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+name=["']description["']/i)?.[1] ||
+      ""
+    ).trim()
+  );
+  const canonical = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']*)["']/i)?.[1] || baseUrl;
+  const ogImage =
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']/i)?.[1] ||
+    html.match(/<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:image["']/i)?.[1] ||
+    null;
+  const socialLinks = {};
+  const patterns = [
+    ["linkedin", /https?:\/\/(?:www\.)?linkedin\.com\/company\/[a-z0-9._-]+/i],
+    ["x", /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/[a-z0-9_]+/i],
+    ["github", /https?:\/\/(?:www\.)?github\.com\/[a-z0-9_.-]+/i],
+    ["youtube", /https?:\/\/(?:www\.)?youtube\.com\/(?:@|c\/|channel\/)[a-z0-9_.-]+/i],
+  ];
+  for (const [k, re] of patterns) {
+    const m = html.match(re);
+    if (m) socialLinks[k] = m[0];
+  }
+  return { title, metaDescription, canonical, ogImage, socialLinks };
+}
+
+async function fetchTechStack(targetUrl = "https://stripe.com") {
+  const normalized = /^https?:\/\//i.test(targetUrl.trim()) ? targetUrl.trim() : `https://${targetUrl.trim()}`;
+  const parsed = assertSafeHttpUrl(normalized);
+  const origin = parsed.origin;
+  const [pageRes, hasRobotsTxt, hasSitemapXml, hasLlmsTxt, nameservers] = await Promise.all([
+    fetchWithTimeout(parsed.toString(), { headers: { Accept: "text/html,application/xhtml+xml" } }),
+    probeUrlExists(`${origin}/robots.txt`),
+    probeUrlExists(`${origin}/sitemap.xml`),
+    probeUrlExists(`${origin}/llms.txt`),
+    dohQuery(parsed.hostname, "NS").catch(() => []),
+  ]);
+  const html = await pageRes.text();
+  const h = pageRes.headers;
+  const server = h.get("server") || null;
+  const hostingCdn = [];
+  if (h.get("cf-ray") || /cloudflare/i.test(server || "")) hostingCdn.push("Cloudflare");
+  if (h.get("x-vercel-id") || /vercel/i.test(server || "")) hostingCdn.push("Vercel");
+  if (h.get("x-amz-cf-id") || h.get("x-amz-cf-pop")) hostingCdn.push("AWS CloudFront");
+  if (h.get("x-served-by") && /cache-/i.test(h.get("x-served-by") || "")) hostingCdn.push("Fastly");
+  if (/netlify/i.test(server || "") || h.get("x-nf-request-id")) hostingCdn.push("Netlify");
+
+  const sigs = [
+    ["Next.js", /__NEXT_DATA__|_next\/static/i],
+    ["Nuxt.js", /__NUXT__|_nuxt\//i],
+    ["React", /react(?:-dom)?(?:\.production)?|data-reactroot/i],
+    ["Svelte", /svelte|__sveltekit/i],
+    ["Astro", /astro-island|data-astro-/i],
+    ["WordPress", /wp-content|wp-includes/i],
+    ["Shopify", /cdn\.shopify\.com|Shopify\.theme/i],
+    ["Webflow", /webflow\.com|w-mod-js/i],
+    ["Tailwind CSS", /tailwindcss|tw-[a-z0-9-]+/i],
+    ["Google Tag Manager", /googletagmanager\.com/i],
+    ["Google Analytics", /gtag\(|google-analytics\.com/i],
+    ["Cloudflare Web Analytics", /cloudflareinsights\.com/i],
+    ["Plausible", /plausible\.io/i],
+    ["Segment", /cdn\.segment\.com/i],
+    ["Stripe", /js\.stripe\.com/i],
+    ["Intercom", /widget\.intercom\.io/i],
+    ["HubSpot", /js\.hs-scripts\.com|hsforms/i],
+  ];
+  const technologies = [];
+  const poweredBy = h.get("x-powered-by");
+  if (poweredBy) technologies.push(poweredBy);
+  for (const [name, re] of sigs) {
+    if (re.test(html)) technologies.push(name);
+  }
+
+  const securityHeaders = {
+    hsts: Boolean(h.get("strict-transport-security")),
+    csp: Boolean(h.get("content-security-policy")),
+    xFrameOptions: Boolean(h.get("x-frame-options")),
+    xContentTypeOptions: Boolean(h.get("x-content-type-options")),
+    referrerPolicy: Boolean(h.get("referrer-policy")),
+    permissionsPolicy: Boolean(h.get("permissions-policy")),
+  };
+  const presentCount = Object.values(securityHeaders).filter(Boolean).length;
+  const securityScore = Math.round((presentCount / 6) * 100);
+
+  return {
+    url: pageRes.url || parsed.toString(),
+    domain: parsed.hostname,
+    statusCode: pageRes.status,
+    server,
+    hostingCdn,
+    technologies,
+    securityHeaders,
+    securityScore,
+    discovery: { hasRobotsTxt, hasSitemapXml, hasLlmsTxt },
+    nameservers,
+    _meta: extractPageMeta(html, pageRes.url || parsed.toString()),
+  };
+}
+
+async function fetchCompanyIntel(rawDomain = "stripe.com") {
+  const domain = rawDomain.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/\.$/, "");
+  if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)) throw new Error("Invalid domain");
+
+  const [domainRes, stackRes, hnRes] = await Promise.allSettled([
+    fetchDomainIntel(domain),
+    fetchTechStack(`https://${domain}`),
+    fetchWithTimeout(`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(domain)}&tags=story&hitsPerPage=3`).then((r) => (r.ok ? r.json() : null)),
+  ]);
+
+  if (domainRes.status === "rejected" && stackRes.status === "rejected") {
+    throw new Error("Failed to gather domain and website intelligence");
+  }
+
+  const dIntel = domainRes.status === "fulfilled" ? domainRes.value : null;
+  const stack = stackRes.status === "fulfilled" ? stackRes.value : null;
+  const hnData = hnRes.status === "fulfilled" ? hnRes.value : null;
+  const meta = stack?._meta || {};
+
+  return {
+    domain,
+    website: stack
+      ? {
+          url: stack.url,
+          statusCode: stack.statusCode,
+          title: meta.title || "",
+          metaDescription: meta.metaDescription || "",
+          canonical: meta.canonical || stack.url,
+          ogImage: meta.ogImage || null,
+        }
+      : null,
+    emailSecurity: dIntel?.emailSecurity || null,
+    rdap: dIntel?.rdap || null,
+    techStack: stack
+      ? {
+          server: stack.server,
+          hostingCdn: stack.hostingCdn,
+          technologies: stack.technologies,
+          securityScore: stack.securityScore,
+          discovery: stack.discovery,
+        }
+      : null,
+    socialLinks: meta.socialLinks || {},
+    hnMentions: hnData
+      ? {
+          totalHits: hnData.nbHits || 0,
+          topStories: (hnData.hits || []).map((h) => ({
+            title: h.title,
+            points: h.points || 0,
+            hnUrl: `https://news.ycombinator.com/item?id=${h.objectID}`,
+          })),
+        }
+      : null,
+  };
+}
+
+async function fetchWikipediaSummary(q) {
+  const searchRes = await fetchWithTimeout(
+    `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(q)}&limit=1&format=json`
+  );
+  if (!searchRes.ok) return null;
+  const sd = await searchRes.json();
+  const title = sd?.[1]?.[0];
+  if (!title) return null;
+  const sumRes = await fetchWithTimeout(
+    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`
+  );
+  if (!sumRes.ok) return null;
+  const s = await sumRes.json();
+  return {
+    title: s.title || title,
+    description: s.description || "",
+    extract: s.extract || "",
+    url: s.content_urls?.desktop?.page || sd?.[3]?.[0] || "",
+  };
+}
+
+async function fetchResearchBrief(q = "model context protocol", limit = 5) {
+  const capped = Math.min(Math.max(Number(limit) || 5, 1), 15);
+  const [wikiRes, newsRes, hnRes, ghRes, arxivRes] = await Promise.allSettled([
+    fetchWikipediaSummary(q),
+    fetchNews(q, capped),
+    fetchHn(q, capped),
+    fetchGithubRepos(q, "stars", capped),
+    fetchArxivPapers(q, capped),
+  ]);
+
+  const wikipedia = wikiRes.status === "fulfilled" ? wikiRes.value : null;
+  const news = newsRes.status === "fulfilled" ? newsRes.value.items : [];
+  const hackerNews = hnRes.status === "fulfilled" ? hnRes.value.hits : [];
+  const github = ghRes.status === "fulfilled" ? ghRes.value.repos : [];
+  const arxiv = arxivRes.status === "fulfilled" ? arxivRes.value.papers : [];
+
+  const totalItems = (wikipedia ? 1 : 0) + news.length + hackerNews.length + github.length + arxiv.length;
+  if (totalItems === 0) throw new Error("All research sources failed or returned empty");
+
+  return {
+    query: q,
+    wikipedia,
+    news,
+    hackerNews,
+    github,
+    arxiv,
+    counts: {
+      news: news.length,
+      hackerNews: hackerNews.length,
+      github: github.length,
+      arxiv: arxiv.length,
+    },
+  };
+}
+
+const FREE_EMAIL_DOMAINS = new Set([
+  "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "outlook.com",
+  "hotmail.com", "live.com", "msn.com", "icloud.com", "me.com", "mac.com",
+  "proton.me", "protonmail.com", "aol.com", "gmx.com", "zoho.com",
+]);
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "mailinator.com", "guerrillamail.com", "temp-mail.org", "yopmail.com",
+  "10minutemail.com", "throwawaymail.com", "trashmail.com", "getnada.com",
+]);
+const ROLE_PREFIXES = new Set([
+  "support", "info", "sales", "admin", "hello", "contact", "noreply", "no-reply", "billing", "team", "help", "office",
+]);
+
+function detectMailProvider(mxRecords) {
+  const joined = mxRecords.join(" ").toLowerCase();
+  if (!joined) return null;
+  if (/google\.com|googlemail\.com|aspmx\.l\.google/.test(joined)) return "Google Workspace";
+  if (/protection\.outlook\.com|mail\.protection/.test(joined)) return "Microsoft 365";
+  if (/protonmail\.ch|proton\.ch/.test(joined)) return "Proton Mail";
+  if (/zoho\./.test(joined)) return "Zoho Mail";
+  if (/fastmail\.com|messagingengine\.com/.test(joined)) return "Fastmail";
+  if (/mimecast\.com/.test(joined)) return "Mimecast";
+  if (/pphosted\.com|proofpoint\.com/.test(joined)) return "Proofpoint";
+  if (/mx\.cloudflare\.net/.test(joined)) return "Cloudflare Email Routing";
+  if (/amazonses\.com/.test(joined)) return "Amazon SES";
+  return "Other";
+}
+
+async function fetchLeadEnrich(email = "support@stripe.com") {
+  const clean = email.trim().toLowerCase();
+  const validSyntax = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(clean);
+  if (!validSyntax) {
+    return {
+      email: clean,
+      validSyntax: false,
+      deliverable: false,
+      isFreeProvider: false,
+      isDisposable: false,
+      isRoleAccount: false,
+      domain: null,
+      mailProvider: null,
+      emailSecurity: null,
+      rdap: null,
+      company: null,
+    };
+  }
+  const [localPart, domain] = clean.split("@");
+  const isFreeProvider = FREE_EMAIL_DOMAINS.has(domain);
+  const isDisposable = DISPOSABLE_EMAIL_DOMAINS.has(domain);
+  const isRoleAccount = ROLE_PREFIXES.has(localPart);
+
+  const dIntel = await fetchDomainIntel(domain);
+  const mailProvider = detectMailProvider(dIntel.dns.mx);
+  let company = null;
+  if (!isFreeProvider && !isDisposable) {
+    try {
+      const siteRes = await fetchWithTimeout(`https://${domain}`, { headers: { Accept: "text/html,application/xhtml+xml" } }, 5000);
+      if (siteRes.ok) {
+        const meta = extractPageMeta(await siteRes.text(), siteRes.url || `https://${domain}`);
+        company = {
+          url: siteRes.url || `https://${domain}`,
+          title: meta.title,
+          metaDescription: meta.metaDescription,
+          socialLinks: meta.socialLinks,
+        };
+      }
+    } catch {}
+  }
+
+  return {
+    email: clean,
+    validSyntax: true,
+    deliverable: dIntel.emailSecurity.hasMx && !isDisposable,
+    isFreeProvider,
+    isDisposable,
+    isRoleAccount,
+    domain,
+    mailProvider,
+    emailSecurity: dIntel.emailSecurity,
+    rdap: dIntel.rdap,
+    company,
+  };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -683,9 +1233,9 @@ const ROUTES = {
   "/v1/crypto": {
     amt: "1000",
     tag: "Finance",
-    desc: "Live cryptocurrency prices, 24h change, and market cap (CoinGecko)",
+    desc: "Live cryptocurrency prices (Coinbase public exchange rates)",
     params: "?ids=bitcoin,ethereum,solana&vs=usd",
-    query: { ids: qp("string", "Comma-separated CoinGecko coin ids", true), vs: qp("string", "Quote currency (e.g. usd, eur)") },
+    query: { ids: qp("string", "Comma-separated coin ids or tickers", true), vs: qp("string", "Quote currency (e.g. usd, eur)") },
     output: { type: "object", properties: { vs: { type: "string" }, count: { type: "integer" }, prices: { type: "object" } }, required: ["vs", "count", "prices"] },
     run: (s) => fetchCryptoPrices(s.get("ids") || "bitcoin,ethereum,solana", s.get("vs") || "usd"),
   },
@@ -706,6 +1256,46 @@ const ROUTES = {
     query: { pkg: qp("string", "PyPI package name (e.g. fastapi)", true) },
     output: { type: "object", properties: { name: { type: "string" }, version: { type: "string" }, summary: { type: "string" } }, required: ["name", "version"] },
     run: (s) => fetchPypiPackage(s.get("pkg") || "fastapi"),
+  },
+  "/v1/tech-stack": {
+    amt: "5000",
+    tag: "Intelligence",
+    desc: "Website tech stack, CDN/hosting, security headers score, robots/sitemap/llms.txt & DNS NS audit",
+    params: "?url=https://stripe.com",
+    query: { url: qp("string", "Absolute http(s) URL or domain to inspect", true) },
+    output: { type: "object", properties: { url: { type: "string" }, domain: { type: "string" }, technologies: { type: "array" }, securityScore: { type: "integer" } }, required: ["url", "domain", "technologies", "securityScore"] },
+    run: async (s) => {
+      const res = await fetchTechStack(s.get("url") || "https://stripe.com");
+      const { _meta, ...clean } = res;
+      return clean;
+    },
+  },
+  "/v1/company-intel": {
+    amt: "10000",
+    tag: "Intelligence",
+    desc: "Composite company intelligence: website metadata, tech stack, DNS/SPF/DMARC, RDAP, social links & HN mentions",
+    params: "?domain=stripe.com",
+    query: { domain: qp("string", "Company domain (e.g. stripe.com)", true) },
+    output: { type: "object", properties: { domain: { type: "string" }, website: { type: "object" }, emailSecurity: { type: "object" }, techStack: { type: "object" } }, required: ["domain"] },
+    run: (s) => fetchCompanyIntel(s.get("domain") || "stripe.com"),
+  },
+  "/v1/research-brief": {
+    amt: "10000",
+    tag: "Research",
+    desc: "Multi-source research brief combining Wikipedia, live news, Hacker News, GitHub repos & arXiv papers",
+    params: "?q=model+context+protocol&limit=5",
+    query: { q: qp("string", "Research topic or entity", true), limit: qp("integer", "Max items per source (1-15)") },
+    output: { type: "object", properties: { query: { type: "string" }, wikipedia: { type: "object" }, news: { type: "array" }, counts: { type: "object" } }, required: ["query", "counts"] },
+    run: (s) => fetchResearchBrief(s.get("q") || "model context protocol", Number(s.get("limit") || 5)),
+  },
+  "/v1/lead-enrich": {
+    amt: "10000",
+    tag: "Verification",
+    desc: "B2B lead email enrichment: deliverability, MX mail provider, role/free/disposable flags, SPF/DMARC & company site",
+    params: "?email=support@stripe.com",
+    query: { email: qp("string", "Email address to enrich", true) },
+    output: { type: "object", properties: { email: { type: "string" }, validSyntax: { type: "boolean" }, deliverable: { type: "boolean" }, mailProvider: { type: "string" } }, required: ["email", "validSyntax", "deliverable"] },
+    run: (s) => fetchLeadEnrich(s.get("email") || "support@stripe.com"),
   },
 };
 
@@ -780,8 +1370,8 @@ function buildOpenApi(origin) {
     info: {
       title: "Agent Data Edge (x402)",
       version: "1.0.0",
-      description: "Zero-proxy structured data APIs for AI agents paid per call in Base USDC via x402: remote jobs, Google News, App Store reviews, email DNS validation, SEO audits, Hacker News, SEC EDGAR filings, podcasts, and Israel open data.",
-      "x-guidance": "All /v1/* GET endpoints are paid via x402 (Base mainnet USDC, $0.001-$0.005/call) and settle only after upstream data succeeds. Pass query parameters per endpoint schema. Use GET /sample/hn for a free sample.",
+      description: "Zero-proxy structured data, intelligence, research & enrichment APIs for AI agents paid per call in Base USDC via x402.",
+      "x-guidance": "All /v1/* GET endpoints are paid via x402 (Base mainnet USDC, $0.001-$0.010/call) and settle only after upstream data succeeds. Pass query parameters per endpoint schema. Use GET /sample/hn for a free sample.",
       contact: { email: "omerblau@gmail.com" },
     },
     servers: [{ url: origin }],

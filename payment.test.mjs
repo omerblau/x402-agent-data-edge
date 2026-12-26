@@ -84,13 +84,14 @@ test("x402 v2 PAYMENT-REQUIRED / PAYMENT-SIGNATURE dual support + /sample/hn", a
   }
 });
 
-test("all 17 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
+test("all 21 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
   const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b" };
   const routes = [
     "/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email",
     "/v1/seo", "/v1/hn", "/v1/sec", "/v1/podcasts",
     "/v1/markdown", "/v1/domain", "/v1/github", "/v1/arxiv",
     "/v1/fx", "/v1/crypto", "/v1/npm", "/v1/pypi",
+    "/v1/tech-stack", "/v1/company-intel", "/v1/research-brief", "/v1/lead-enrich",
   ];
   for (const path of routes) {
     const res = await worker.fetch(new Request(`https://edge.example.com${path}`), env);
@@ -110,7 +111,7 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
   assert.equal(getRes.status, 200);
   const info = await getRes.json();
   assert.equal(info.protocol, "mcp");
-  assert.equal(info.toolCount, 18);
+  assert.equal(info.toolCount, 22);
 
   const initRes = await worker.fetch(new Request("https://edge.example.com/mcp", {
     method: "POST",
@@ -127,8 +128,42 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   }), env);
   const listJson = await listRes.json();
-  assert.equal(listJson.result.tools.length, 18);
+  assert.equal(listJson.result.tools.length, 22);
   assert.ok(listJson.result.tools.some((t) => t.name === "sample_hn"));
   assert.ok(listJson.result.tools.some((t) => t.name === "fx"));
   assert.ok(listJson.result.tools.some((t) => t.name === "pypi"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "company_intel"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "lead_enrich"));
+});
+
+test("news and podcasts fallbacks succeed when primary upstreams return 403", async () => {
+  const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b", RAPIDAPI_SECRET: "sec" };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const u = typeof input === "string" ? input : input.url;
+    if (u.includes("news.google.com")) return new Response("Forbidden", { status: 403 });
+    if (u.includes("bing.com/news")) {
+      return new Response(`<rss><channel><item><title>AI Agents Surge</title><link>https://example.com/ai</link><pubDate>Sat, 26 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>`, { status: 200 });
+    }
+    if (u.includes("itunes.apple.com/search")) return new Response("Forbidden", { status: 403 });
+    if (u.includes("api.fyyd.de")) {
+      return Response.json({ status: 1, data: [{ id: 42, title: "Founder Pod", author: "Host", xmlURL: "https://example.com/feed.xml" }] });
+    }
+    return realFetch(input);
+  };
+  try {
+    const newsRes = await worker.fetch(new Request("https://edge.example.com/v1/news?q=ai", { headers: { "X-RapidAPI-Proxy-Secret": "sec" } }), env);
+    assert.equal(newsRes.status, 200);
+    const nj = await newsRes.json();
+    assert.equal(nj.count, 1);
+    assert.equal(nj.source, "bing-news");
+
+    const podRes = await worker.fetch(new Request("https://edge.example.com/v1/podcasts?q=founder", { headers: { "X-RapidAPI-Proxy-Secret": "sec" } }), env);
+    assert.equal(podRes.status, 200);
+    const pj = await podRes.json();
+    assert.equal(pj.count, 1);
+    assert.equal(pj.source, "fyyd");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
