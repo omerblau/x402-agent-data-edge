@@ -396,8 +396,9 @@ async function fetchAppStoreReviews(appId = "1232780281", country = "us", page =
     }
   } catch {}
 
-  // Fallback 2: apps.apple.com JSON-LD + iTunes Lookup metadata
+  // Fallback 2: apps.apple.com HTML (serialized-server-data reviews + JSON-LD app metadata) + iTunes Lookup
   let app = null;
+  let embeddedReviews = [];
   try {
     const [htmlRes, lookupRes] = await Promise.allSettled([
       fetchWithTimeout(`https://apps.apple.com/${encodeURIComponent(cleanCountry)}/app/id${encodeURIComponent(cleanId)}`),
@@ -422,6 +423,36 @@ async function fetchAppStoreReviews(appId = "1232780281", country = "us", page =
           }
         } catch {}
       }
+      const ssdMatch = html.match(/<script[^>]*id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i);
+      if (ssdMatch) {
+        try {
+          const ssd = JSON.parse(ssdMatch[1]);
+          const seen = new Set();
+          const walk = (node) => {
+            if (!node || typeof node !== "object") return;
+            if (Array.isArray(node)) {
+              for (const item of node) walk(item);
+              return;
+            }
+            if (node.reviewerName && (node.contents || node.title) && typeof node.rating === "number") {
+              const key = `${node.reviewerName}|${node.title || ""}|${node.date || ""}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                embeddedReviews.push({
+                  author: node.reviewerName,
+                  rating: node.rating,
+                  version: "",
+                  title: node.title || "",
+                  content: node.contents || "",
+                  updatedAt: node.date || null,
+                });
+              }
+            }
+            for (const v of Object.values(node)) walk(v);
+          };
+          walk(ssd);
+        } catch {}
+      }
     }
     if (!app && lookupRes.status === "fulfilled" && lookupRes.value.ok) {
       const ld = await lookupRes.value.json().catch(() => ({}));
@@ -440,8 +471,15 @@ async function fetchAppStoreReviews(appId = "1232780281", country = "us", page =
     }
   } catch {}
 
-  if (app) {
-    return { appId: cleanId, country: cleanCountry, source: "appstore-metadata", app, count: 0, reviews: [] };
+  if (embeddedReviews.length > 0 || app) {
+    return {
+      appId: cleanId,
+      country: cleanCountry,
+      source: embeddedReviews.length > 0 ? "appstore-web" : "appstore-metadata",
+      ...(app ? { app } : {}),
+      count: embeddedReviews.length,
+      reviews: embeddedReviews,
+    };
   }
   throw new Error("App Store upstreams unavailable");
 }
