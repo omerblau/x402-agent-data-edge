@@ -2,12 +2,12 @@
 
 [![AllMCPs Verified](https://allmcps.com/api/badge/x402-agent-data-edge-api-cloudflare-worker)](https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker?verify=d2224164-41d3-48bc-af4e-bcc41381f490)
 
-Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)** and **21 x402 (Base Mainnet USDC) / RapidAPI** data, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors**.
+Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **25 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors**.
 
 ## Hosted MCP Server (`Streamable HTTP`)
 - **Endpoint:** `https://x402-agent-data-edge.omerblau.workers.dev/mcp`
 - **Protocol:** JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`)
-- **MCP Tools (22):** `sample_hn` (free sample) + all 21 `/v1/*` tools below
+- **MCP Tools (26):** `sample_hn` (free sample) + all 25 `/v1/*` tools below
 - **RapidAPI Hub (Free + Pro `$4.99/mo`):** https://rapidapi.com/OmerBlau/api/agent-data-edge
 - **PayAPI Market (Settlement-Verified Agent Catalog):** https://payapi.market/mcp
 - **x402scan Directory:** https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4
@@ -56,6 +56,10 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)** and **21 x40
 | `/v1/npm` | npm package latest version, license & weekly downloads | `1000` (`$0.001`) | [Verified](https://payapi.market/api/agent-data-edge-v1-npm) |
 | `/v1/pypi` | PyPI Python package version, summary & dependencies | `1000` (`$0.001`) | [Verified](https://payapi.market/api/agent-data-edge-v1-pypi) |
 | `/v1/podcasts` | Podcast directory & RSS feed search | `1000` (`$0.001`) | Re-test requested |
+| `/v1/dex-token` | Live DEX token pairs, USD price, 24h volume & price changes (DexPaprika/GeckoTerminal) | `5000` (`$0.005`) | Pending verification |
+| `/v1/defi-chains` | Live DeFi Total Value Locked (TVL) & chain market share (DeFiLlama) | `3000` (`$0.003`) | Pending verification |
+| `/v1/wallet-intel` | Multi-chain EVM wallet inspector: ETH/USDC balances, nonce, contract check & gas (Base/ETH/ARB/OP) | `5000` (`$0.005`) | Pending verification |
+| `/v1/crypto-sentiment` | Crypto market regime: Fear & Greed Index (7d), BTC/ETH/SOL prices, top DeFi TVL & news | `3000` (`$0.003`) | Pending verification |
 
 ## Apify Store MCP Actors (`omerblau`)
 - [ats-remote-jobs-mcp](https://apify.com/omerblau/ats-remote-jobs-mcp)
