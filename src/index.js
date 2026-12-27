@@ -1127,6 +1127,30 @@ async function fetchLeadEnrich(email = "support@stripe.com") {
   };
 }
 
+const LLAMA_TOKEN_MAP = {
+  WETH: ["base:0x4200000000000000000000000000000000000006", "ethereum:0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "arbitrum:0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"],
+  ETH: ["base:0x4200000000000000000000000000000000000006", "ethereum:0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"],
+  WBTC: ["ethereum:0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", "base:0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"],
+  BTC: ["ethereum:0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", "base:0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"],
+  CBBTC: ["base:0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", "ethereum:0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"],
+  USDC: ["base:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"],
+  USDT: ["ethereum:0xdAC17F958D2ee523a2206206994597C13D831ec7"],
+  DAI: ["ethereum:0x6B175474E89094C44Da98b954EedeAC495271d0F"],
+  AERO: ["base:0x940181a94a35a4569e4529a3cdfb74e38fd98631"],
+  DEGEN: ["base:0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed"],
+  BRETT: ["base:0x532f27101965dd16442E59d40670FaF5eBB142E4"],
+  VIRTUAL: ["base:0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b"],
+  SOL: ["solana:So11111111111111111111111111111111111111112"],
+  UNI: ["ethereum:0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"],
+  LINK: ["ethereum:0x514910771AF9Ca656af840dff83E8264EcF986CA"],
+  AAVE: ["ethereum:0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9"],
+  ARB: ["arbitrum:0x912CE59144191C1204E64559FE8253a0e49E6548"],
+  OP: ["optimism:0x4200000000000000000000000000000000000042"],
+  PEPE: ["ethereum:0x6982508145454Ce325dDbE47a25d4ec3d2311933"],
+  LDO: ["ethereum:0x5A98FcBEA516Cf06857215779Fd812CA3beF1B32"],
+  PENDLE: ["ethereum:0x808507121B80c02388fAd14726482e061B8da827"],
+};
+
 async function fetchDexToken(q = "WETH base", limit = 10) {
   const clean = q.trim() || "WETH base";
   const max = Math.min(Math.max(Number(limit) || 10, 1), 30);
@@ -1238,6 +1262,51 @@ async function fetchDexToken(q = "WETH base", limit = 10) {
           url: p.url || null,
         }));
       if (pairs.length > 0) return { query: clean, source: "dexscreener", count: pairs.length, pairs };
+    }
+  } catch {}
+
+  // Fallback 3: DeFiLlama coins.llama.fi
+  try {
+    let keys = [];
+    if (/^0x[a-fA-F0-9]{40}$/.test(term)) {
+      keys = chainHint ? [`${chainHint}:${term}`] : [`base:${term}`, `ethereum:${term}`, `arbitrum:${term}`, `optimism:${term}`];
+    } else if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(term)) {
+      keys = [`solana:${term}`];
+    } else {
+      const mapped = LLAMA_TOKEN_MAP[term.toUpperCase()];
+      if (mapped) {
+        const filtered = chainHint ? mapped.filter((k) => k.startsWith(`${chainHint}:`)) : mapped;
+        keys = filtered.length ? filtered : mapped;
+      } else {
+        keys = [`coingecko:${term.toLowerCase()}`];
+      }
+    }
+    const keyStr = keys.join(",");
+    const [pRes, pctRes] = await Promise.all([
+      fetchWithTimeout(`https://coins.llama.fi/prices/current/${keyStr}`, { headers: { Accept: "application/json" } }),
+      fetchWithTimeout(`https://coins.llama.fi/percentage/${keyStr}?period=24h`, { headers: { Accept: "application/json" } }),
+    ]);
+    if (pRes.ok) {
+      const pd = await pRes.json();
+      const pctd = pctRes.ok ? await pctRes.json().catch(() => ({})) : {};
+      const pctCoins = pctd.coins || {};
+      const pairs = Object.entries(pd.coins || {})
+        .slice(0, max)
+        .map(([k, c]) => ({
+          chainId: k.split(":")[0] || "",
+          dexId: "defillama-dex",
+          pairAddress: k.split(":")[1] || "",
+          baseToken: { symbol: c.symbol || term.toUpperCase(), name: c.symbol || term, address: k.split(":")[1] || "" },
+          quoteToken: { symbol: "USD", address: "" },
+          priceUsd: Number(c.price || 0),
+          priceChange: { h24: pctCoins[k] ?? null },
+          volume24h: null,
+          liquidityUsd: null,
+          fdv: null,
+          confidence: c.confidence ?? null,
+          url: null,
+        }));
+      if (pairs.length > 0) return { query: clean, source: "defillama", count: pairs.length, pairs };
     }
   } catch {}
 
