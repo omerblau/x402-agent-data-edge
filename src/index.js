@@ -1130,39 +1130,118 @@ async function fetchLeadEnrich(email = "support@stripe.com") {
 async function fetchDexToken(q = "WETH base", limit = 10) {
   const clean = q.trim() || "WETH base";
   const max = Math.min(Math.max(Number(limit) || 10, 1), 30);
-  const isAddr = /^0x[a-fA-F0-9]{40}$/.test(clean) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
-  const url = isAddr
-    ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(clean)}`
-    : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(clean)}`;
-  const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) throw new Error(`DexScreener API returned HTTP ${res.status}`);
-  const d = await res.json();
-  const pairs = (d.pairs || [])
-    .slice()
-    .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))
-    .slice(0, max)
-    .map((p) => ({
-      chainId: p.chainId || "",
-      dexId: p.dexId || "",
-      pairAddress: p.pairAddress || "",
-      baseToken: {
-        symbol: p.baseToken?.symbol || "",
-        name: p.baseToken?.name || "",
-        address: p.baseToken?.address || "",
-      },
-      quoteToken: {
-        symbol: p.quoteToken?.symbol || "",
-        address: p.quoteToken?.address || "",
-      },
-      priceUsd: Number(p.priceUsd || 0),
-      priceChange: p.priceChange || {},
-      volume24h: p.volume?.h24 ?? null,
-      liquidityUsd: p.liquidity?.usd ?? null,
-      fdv: p.fdv ?? null,
-      url: p.url || null,
-    }));
-  if (pairs.length === 0) throw new Error("No DEX pairs found for query");
-  return { query: clean, count: pairs.length, pairs };
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  const knownChains = new Set(["base", "ethereum", "solana", "arbitrum", "optimism", "polygon", "bsc", "avalanche"]);
+  const chainHint = tokens.length > 1 && knownChains.has(tokens[tokens.length - 1].toLowerCase()) ? tokens[tokens.length - 1].toLowerCase() : "";
+  const term = chainHint ? tokens.slice(0, -1).join(" ") : clean;
+
+  // Primary: DexPaprika
+  try {
+    let res = await fetchWithTimeout(`https://api.dexpaprika.com/search?query=${encodeURIComponent(term)}`, { headers: { Accept: "application/json" } });
+    if (res.ok) {
+      let d = await res.json();
+      let pools = Array.isArray(d.pools) ? d.pools : [];
+      if (pools.length === 0 && term !== clean) {
+        res = await fetchWithTimeout(`https://api.dexpaprika.com/search?query=${encodeURIComponent(clean)}`, { headers: { Accept: "application/json" } });
+        if (res.ok) {
+          d = await res.json();
+          pools = Array.isArray(d.pools) ? d.pools : [];
+        }
+      }
+      if (chainHint) {
+        const filtered = pools.filter((p) => (p.chain || "").toLowerCase() === chainHint);
+        if (filtered.length > 0) pools = filtered;
+      }
+      const pairs = pools
+        .slice()
+        .sort((a, b) => (Number(b.volume_usd) || 0) - (Number(a.volume_usd) || 0))
+        .slice(0, max)
+        .map((p) => ({
+          chainId: p.chain || "",
+          dexId: p.dex_name || p.dex_id || "",
+          pairAddress: p.id || "",
+          baseToken: {
+            symbol: p.tokens?.[0]?.symbol || "",
+            name: p.tokens?.[0]?.name || "",
+            address: p.tokens?.[0]?.id || "",
+          },
+          quoteToken: {
+            symbol: p.tokens?.[1]?.symbol || "",
+            address: p.tokens?.[1]?.id || "",
+          },
+          priceUsd: Number(p.price_usd || 0),
+          priceChange: {
+            m5: p.last_price_change_usd_5m ?? null,
+            h1: p.last_price_change_usd_1h ?? null,
+            h24: p.last_price_change_usd_24h ?? null,
+          },
+          volume24h: p.volume_usd ?? null,
+          liquidityUsd: null,
+          fdv: null,
+          url: p.chain && p.id ? `https://dexpaprika.com/${p.chain}/pool/${p.id}` : null,
+        }));
+      if (pairs.length > 0) return { query: clean, source: "dexpaprika", count: pairs.length, pairs };
+    }
+  } catch {}
+
+  // Fallback 1: GeckoTerminal
+  try {
+    const gtUrl = `https://api.geckoterminal.com/api/v2/search/pools?query=${encodeURIComponent(term)}${chainHint ? `&network=${encodeURIComponent(chainHint === "ethereum" ? "eth" : chainHint)}` : ""}`;
+    const res = await fetchWithTimeout(gtUrl, { headers: { Accept: "application/json" } });
+    if (res.ok) {
+      const d = await res.json();
+      const pairs = (d.data || []).slice(0, max).map((p) => {
+        const a = p.attributes || {};
+        const chainId = (p.id || "").split("_")[0] || "";
+        return {
+          chainId,
+          dexId: p.relationships?.dex?.data?.id || "",
+          pairAddress: a.address || "",
+          baseToken: { symbol: (a.name || "").split("/")[0]?.trim() || "", name: a.name || "", address: "" },
+          quoteToken: { symbol: (a.name || "").split("/")[1]?.trim() || "", address: "" },
+          priceUsd: Number(a.base_token_price_usd || 0),
+          priceChange: a.price_change_percentage || {},
+          volume24h: a.volume_usd?.h24 != null ? Number(a.volume_usd.h24) : null,
+          liquidityUsd: a.reserve_in_usd != null ? Number(a.reserve_in_usd) : null,
+          fdv: a.fdv_usd != null ? Number(a.fdv_usd) : null,
+          url: chainId && a.address ? `https://www.geckoterminal.com/${chainId}/pools/${a.address}` : null,
+        };
+      });
+      if (pairs.length > 0) return { query: clean, source: "geckoterminal", count: pairs.length, pairs };
+    }
+  } catch {}
+
+  // Fallback 2: DexScreener
+  try {
+    const isAddr = /^0x[a-fA-F0-9]{40}$/.test(clean) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
+    const url = isAddr
+      ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(clean)}`
+      : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(clean)}`;
+    const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } });
+    if (res.ok) {
+      const d = await res.json();
+      const pairs = (d.pairs || [])
+        .slice()
+        .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))
+        .slice(0, max)
+        .map((p) => ({
+          chainId: p.chainId || "",
+          dexId: p.dexId || "",
+          pairAddress: p.pairAddress || "",
+          baseToken: { symbol: p.baseToken?.symbol || "", name: p.baseToken?.name || "", address: p.baseToken?.address || "" },
+          quoteToken: { symbol: p.quoteToken?.symbol || "", address: p.quoteToken?.address || "" },
+          priceUsd: Number(p.priceUsd || 0),
+          priceChange: p.priceChange || {},
+          volume24h: p.volume?.h24 ?? null,
+          liquidityUsd: p.liquidity?.usd ?? null,
+          fdv: p.fdv ?? null,
+          url: p.url || null,
+        }));
+      if (pairs.length > 0) return { query: clean, source: "dexscreener", count: pairs.length, pairs };
+    }
+  } catch {}
+
+  throw new Error("No DEX pairs found from upstreams");
 }
 
 async function fetchDefiChains(chain = "", limit = 20) {
@@ -1497,7 +1576,7 @@ const ROUTES = {
   "/v1/dex-token": {
     amt: "5000",
     tag: "Crypto",
-    desc: "Live DEX token pairs, USD price, 24h volume, liquidity & FDV across Base, Ethereum & Solana (DexScreener)",
+    desc: "Live DEX token pairs, USD price, 24h volume & price changes across Base, Ethereum & Solana (DexPaprika/GeckoTerminal)",
     params: "?q=WETH+base&limit=10",
     query: { q: qp("string", "Token symbol, pair query, or contract address", true), limit: qp("integer", "Max pairs (1-30)") },
     output: { type: "object", properties: { query: { type: "string" }, count: { type: "integer" }, pairs: { type: "array", items: { type: "object" } } }, required: ["query", "count", "pairs"] },
