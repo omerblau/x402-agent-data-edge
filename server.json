@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.omerblau/x402-agent-data-edge",
   "title": "Agent Data Edge (x402 + MCP)",
-  "description": "Hosted Streamable HTTP MCP server with 26 zero-proxy tools for company intel, DeFi/DEX/wallet analytics, remote jobs, SEO audits, news, SEC filings, research briefs & lead enrichment (Base USDC x402 or RapidAPI).",
+  "description": "26-tool hosted MCP server: company intel, DeFi/DEX/wallet analytics, jobs, SEO, news & lead enrich.",
   "repository": {
     "url": "https://github.com/omerblau/x402-agent-data-edge",
     "source": "github"
