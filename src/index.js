@@ -1986,6 +1986,12 @@ export default {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#0f172a"/><text x="16" y="21" font-family="sans-serif" font-size="14" font-weight="bold" fill="#38bdf8" text-anchor="middle">x4</text></svg>';
       return new Response(svg, { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
     }
+    if (url.pathname === "/.well-known/402index-verify.txt") {
+      return new Response("1bfe65a632d970d84601b88704ec484910a8cd2649f4bb690e0e6aa8385d95d7", {
+        status: 200,
+        headers: { ...CORS_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
     if (url.pathname === "/.well-known/x402.json" || url.pathname === "/.well-known/x402") {
       return json({
         x402Version: 1,
