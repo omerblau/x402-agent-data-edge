@@ -1127,6 +1127,165 @@ async function fetchLeadEnrich(email = "support@stripe.com") {
   };
 }
 
+async function fetchDexToken(q = "WETH base", limit = 10) {
+  const clean = q.trim() || "WETH base";
+  const max = Math.min(Math.max(Number(limit) || 10, 1), 30);
+  const isAddr = /^0x[a-fA-F0-9]{40}$/.test(clean) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
+  const url = isAddr
+    ? `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(clean)}`
+    : `https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(clean)}`;
+  const res = await fetchWithTimeout(url, { headers: { Accept: "application/json" } });
+  if (!res.ok) throw new Error(`DexScreener API returned HTTP ${res.status}`);
+  const d = await res.json();
+  const pairs = (d.pairs || [])
+    .slice()
+    .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0))
+    .slice(0, max)
+    .map((p) => ({
+      chainId: p.chainId || "",
+      dexId: p.dexId || "",
+      pairAddress: p.pairAddress || "",
+      baseToken: {
+        symbol: p.baseToken?.symbol || "",
+        name: p.baseToken?.name || "",
+        address: p.baseToken?.address || "",
+      },
+      quoteToken: {
+        symbol: p.quoteToken?.symbol || "",
+        address: p.quoteToken?.address || "",
+      },
+      priceUsd: Number(p.priceUsd || 0),
+      priceChange: p.priceChange || {},
+      volume24h: p.volume?.h24 ?? null,
+      liquidityUsd: p.liquidity?.usd ?? null,
+      fdv: p.fdv ?? null,
+      url: p.url || null,
+    }));
+  if (pairs.length === 0) throw new Error("No DEX pairs found for query");
+  return { query: clean, count: pairs.length, pairs };
+}
+
+async function fetchDefiChains(chain = "", limit = 20) {
+  const max = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  const res = await fetchWithTimeout("https://api.llama.fi/v2/chains", { headers: { Accept: "application/json" } });
+  if (!res.ok) throw new Error(`DeFiLlama API returned HTTP ${res.status}`);
+  const all = await res.json();
+  if (!Array.isArray(all) || all.length === 0) throw new Error("DeFiLlama returned empty chains");
+  const totalTvlUsd = all.reduce((acc, c) => acc + (Number(c.tvl) || 0), 0);
+  const q = chain.trim().toLowerCase();
+  const chains = all
+    .filter((c) => !q || (c.name || "").toLowerCase().includes(q) || (c.tokenSymbol || "").toLowerCase().includes(q))
+    .sort((a, b) => (Number(b.tvl) || 0) - (Number(a.tvl) || 0))
+    .slice(0, max)
+    .map((c) => {
+      const tvl = Number(c.tvl) || 0;
+      return {
+        name: c.name || "",
+        tokenSymbol: c.tokenSymbol || null,
+        chainId: c.chainId ?? null,
+        tvlUsd: Math.round(tvl),
+        sharePct: totalTvlUsd > 0 ? Number(((tvl / totalTvlUsd) * 100).toFixed(2)) : 0,
+      };
+    });
+  return { totalTvlUsd: Math.round(totalTvlUsd), count: chains.length, chains };
+}
+
+const EVM_CHAINS = {
+  base: { rpc: "https://base-rpc.publicnode.com", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", native: "ETH" },
+  ethereum: { rpc: "https://ethereum-rpc.publicnode.com", usdc: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", native: "ETH" },
+  arbitrum: { rpc: "https://arbitrum-one-rpc.publicnode.com", usdc: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", native: "ETH" },
+  optimism: { rpc: "https://optimism-rpc.publicnode.com", usdc: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", native: "ETH" },
+};
+
+function formatWeiToEth(hex) {
+  const wei = BigInt(hex && hex !== "0x" ? hex : "0x0");
+  const whole = wei / 1000000000000000000n;
+  const frac = (wei % 1000000000000000000n).toString().padStart(18, "0").slice(0, 6);
+  return Number(`${whole}.${frac}`);
+}
+
+async function fetchWalletIntel(address = "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b", chainsParam = "base,ethereum") {
+  const clean = address.trim();
+  if (!/^0x[a-fA-F0-9]{40}$/.test(clean)) throw new Error("Invalid EVM wallet address");
+  const requested = chainsParam
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((c) => EVM_CHAINS[c])
+    .slice(0, 4);
+  const chainsQueried = requested.length ? [...new Set(requested)] : ["base", "ethereum"];
+  const padded = clean.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+  const settled = await Promise.allSettled(
+    chainsQueried.map(async (chainName) => {
+      const cfg = EVM_CHAINS[chainName];
+      const batch = [
+        { jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [clean, "latest"] },
+        { jsonrpc: "2.0", id: 2, method: "eth_getTransactionCount", params: [clean, "latest"] },
+        { jsonrpc: "2.0", id: 3, method: "eth_getCode", params: [clean, "latest"] },
+        { jsonrpc: "2.0", id: 4, method: "eth_gasPrice", params: [] },
+        { jsonrpc: "2.0", id: 5, method: "eth_call", params: [{ to: cfg.usdc, data: `0x70a08231${padded}` }, "latest"] },
+      ];
+      const r = await fetchWithTimeout(cfg.rpc, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(batch),
+      });
+      if (!r.ok) throw new Error(`${chainName} RPC HTTP ${r.status}`);
+      const arr = await r.json();
+      const byId = Object.fromEntries((Array.isArray(arr) ? arr : []).map((x) => [x.id, x.result]));
+      const usdcRaw = byId[5] && byId[5] !== "0x" ? BigInt(byId[5]) : 0n;
+      const gasWei = BigInt(byId[4] && byId[4] !== "0x" ? byId[4] : "0x0");
+      return {
+        chain: chainName,
+        nativeSymbol: cfg.native,
+        nativeBalance: formatWeiToEth(byId[1]),
+        usdcBalance: Number((Number(usdcRaw) / 1e6).toFixed(6)),
+        txCount: Number(BigInt(byId[2] && byId[2] !== "0x" ? byId[2] : "0x0")),
+        isContract: Boolean(byId[3] && byId[3] !== "0x"),
+        gasPriceGwei: Number((Number(gasWei) / 1e9).toFixed(4)),
+      };
+    })
+  );
+
+  const chains = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
+  if (chains.length === 0) throw new Error("All EVM chain RPC requests failed");
+  const totalUsdc = Number(chains.reduce((acc, c) => acc + c.usdcBalance, 0).toFixed(6));
+  return { address: clean, chainsQueried, totalUsdc, chains };
+}
+
+async function fetchCryptoSentiment(limit = 5) {
+  const maxNews = Math.min(Math.max(Number(limit) || 5, 1), 15);
+  const [fngRes, pricesRes, defiRes, newsRes] = await Promise.allSettled([
+    fetchWithTimeout("https://api.alternative.me/fng/?limit=7").then((r) => (r.ok ? r.json() : null)),
+    fetchCryptoPrices("bitcoin,ethereum,solana,chainlink", "usd"),
+    fetchDefiChains("", 5),
+    fetchNews("crypto bitcoin ethereum defi", maxNews),
+  ]);
+
+  const fngRaw = fngRes.status === "fulfilled" ? fngRes.value : null;
+  const fngList = Array.isArray(fngRaw?.data) ? fngRaw.data : [];
+  const fearAndGreed = fngList.length
+    ? {
+        value: Number(fngList[0].value),
+        classification: fngList[0].value_classification || "",
+        timestamp: fngList[0].timestamp ? new Date(Number(fngList[0].timestamp) * 1000).toISOString() : null,
+        history7d: fngList.map((d) => ({
+          value: Number(d.value),
+          classification: d.value_classification || "",
+          date: d.timestamp ? new Date(Number(d.timestamp) * 1000).toISOString().slice(0, 10) : null,
+        })),
+      }
+    : null;
+  const prices = pricesRes.status === "fulfilled" ? pricesRes.value.prices : null;
+  const defiOverview = defiRes.status === "fulfilled" ? defiRes.value : null;
+  const news = newsRes.status === "fulfilled" ? newsRes.value.items : [];
+
+  if (!fearAndGreed && !prices && !defiOverview && news.length === 0) {
+    throw new Error("All crypto sentiment upstreams failed");
+  }
+  return { fearAndGreed, prices, defiOverview, news };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -1334,6 +1493,42 @@ const ROUTES = {
     query: { email: qp("string", "Email address to enrich", true) },
     output: { type: "object", properties: { email: { type: "string" }, validSyntax: { type: "boolean" }, deliverable: { type: "boolean" }, mailProvider: { type: "string" } }, required: ["email", "validSyntax", "deliverable"] },
     run: (s) => fetchLeadEnrich(s.get("email") || "support@stripe.com"),
+  },
+  "/v1/dex-token": {
+    amt: "5000",
+    tag: "Crypto",
+    desc: "Live DEX token pairs, USD price, 24h volume, liquidity & FDV across Base, Ethereum & Solana (DexScreener)",
+    params: "?q=WETH+base&limit=10",
+    query: { q: qp("string", "Token symbol, pair query, or contract address", true), limit: qp("integer", "Max pairs (1-30)") },
+    output: { type: "object", properties: { query: { type: "string" }, count: { type: "integer" }, pairs: { type: "array", items: { type: "object" } } }, required: ["query", "count", "pairs"] },
+    run: (s) => fetchDexToken(s.get("q") || "WETH base", Number(s.get("limit") || 10)),
+  },
+  "/v1/defi-chains": {
+    amt: "3000",
+    tag: "Crypto",
+    desc: "Live DeFi Total Value Locked (TVL) and market share rankings across blockchains (DeFiLlama)",
+    params: "?limit=20",
+    query: { chain: qp("string", "Optional chain name or token filter"), limit: qp("integer", "Max chains (1-100)") },
+    output: { type: "object", properties: { totalTvlUsd: { type: "integer" }, count: { type: "integer" }, chains: { type: "array", items: { type: "object" } } }, required: ["totalTvlUsd", "count", "chains"] },
+    run: (s) => fetchDefiChains(s.get("chain") || "", Number(s.get("limit") || 20)),
+  },
+  "/v1/wallet-intel": {
+    amt: "5000",
+    tag: "Crypto",
+    desc: "Multi-chain EVM wallet inspector: ETH & USDC balances, nonce, contract detection & gas price (Base/ETH/ARB/OP)",
+    params: "?address=0x49d445c472e3af8c149D9d36B16C84b7dB30B70b&chains=base,ethereum",
+    query: { address: qp("string", "0x EVM wallet or contract address", true), chains: qp("string", "Comma-separated chains: base,ethereum,arbitrum,optimism") },
+    output: { type: "object", properties: { address: { type: "string" }, totalUsdc: { type: "number" }, chains: { type: "array", items: { type: "object" } } }, required: ["address", "totalUsdc", "chains"] },
+    run: (s) => fetchWalletIntel(s.get("address") || "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b", s.get("chains") || "base,ethereum"),
+  },
+  "/v1/crypto-sentiment": {
+    amt: "3000",
+    tag: "Crypto",
+    desc: "Crypto market regime: Fear & Greed Index (7d), BTC/ETH/SOL spot prices, top DeFi TVL chains & live crypto news",
+    params: "?limit=5",
+    query: { limit: qp("integer", "Max news items (1-15)") },
+    output: { type: "object", properties: { fearAndGreed: { type: "object" }, prices: { type: "object" }, defiOverview: { type: "object" }, news: { type: "array" } }, required: ["news"] },
+    run: (s) => fetchCryptoSentiment(Number(s.get("limit") || 5)),
   },
 };
 
@@ -1550,6 +1745,72 @@ async function handleMcpRequest(request, url, env, payTo) {
   return json({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
 }
 
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function buildLandingHtml(origin) {
+  const rows = Object.entries(ROUTES)
+    .map(([path, r]) => {
+      const price = `$${(Number(r.amt) / 1e6).toFixed(3)}`;
+      return `<tr><td><code>${escapeHtml(path)}</code></td><td>${escapeHtml(r.tag)}</td><td>${escapeHtml(price)}</td><td>${escapeHtml(r.desc)}</td><td><code>${escapeHtml(r.params || "")}</code></td></tr>`;
+    })
+    .join("");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Data Edge — 25 x402 APIs &amp; 26-Tool Hosted MCP Server</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1040px;margin:0 auto;padding:2rem 1.25rem;background:#0b1120;color:#e2e8f0;line-height:1.55}
+  a{color:#38bdf8;text-decoration:none}a:hover{text-decoration:underline}
+  h1,h2{color:#f8fafc;margin-top:1.75rem}
+  .badges{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:1rem 0}
+  pre{background:#111827;border:1px solid #1e293b;border-radius:8px;padding:1rem;overflow-x:auto}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;color:#7dd3fc}
+  table{width:100%;border-collapse:collapse;margin-top:1rem;font-size:.92rem}
+  th,td{border-bottom:1px solid #1e293b;padding:.55rem .5rem;text-align:left;vertical-align:top}
+  th{color:#94a3b8;font-weight:600}
+  .links{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}
+  .pill{background:#1e293b;padding:.4rem .8rem;border-radius:6px;display:inline-block}
+</style>
+</head>
+<body>
+  <h1>Agent Data Edge — 25 x402 APIs &amp; 26-Tool Hosted MCP Server</h1>
+  <p>Zero-proxy structured data, DeFi/DEX/wallet analytics, company intelligence, SEO audits, research briefs, and B2B lead enrichment for AI agents. Pay per call in Base USDC via <strong>x402</strong> (no signup, no API key) or use <strong>RapidAPI</strong>.</p>
+  <div class="badges">
+    <a href="https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker"><img src="https://allmcps.com/api/badge/x402-agent-data-edge-api-cloudflare-worker" alt="AllMCPs Verified"></a>
+    <a href="https://m8ven.ai/mcp/omerblau/agent-data-actors?s=readme"><img src="https://m8ven.ai/badge/mcp/omerblau/agent-data-actors" alt="M8ven Score"></a>
+  </div>
+  <div class="links">
+    <a class="pill" href="https://rapidapi.com/OmerBlau/api/agent-data-edge">RapidAPI Hub (Free + Pro)</a>
+    <a class="pill" href="https://payapi.market/mcp">PayAPI Market</a>
+    <a class="pill" href="https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4">x402scan Explorer</a>
+    <a class="pill" href="https://github.com/omerblau/x402-agent-data-edge">GitHub Repo</a>
+    <a class="pill" href="${escapeHtml(origin)}/openapi.json">OpenAPI 3.1</a>
+    <a class="pill" href="${escapeHtml(origin)}/llms.txt">llms.txt</a>
+    <a class="pill" href="${escapeHtml(origin)}/sample/hn">Free Sample (/sample/hn)</a>
+  </div>
+  <h2>Hosted MCP Server (Streamable HTTP — 26 Tools)</h2>
+  <pre><code>{
+  "mcpServers": {
+    "agent-data-edge": {
+      "url": "${escapeHtml(origin)}/mcp"
+    }
+  }
+}</code></pre>
+  <h2>All 25 Paid Endpoints (Base Mainnet USDC)</h2>
+  <table>
+    <thead><tr><th>Endpoint</th><th>Category</th><th>Price</th><th>Description</th><th>Example</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+  <h2>Free Browser &amp; Automation Tools</h2>
+  <p>Chrome Extensions: <a href="https://chromewebstore.google.com/detail/ifhjeogjdlpplkjnojiiipiffcdmhmif">SEO &amp; Sitemap X-Ray</a> · <a href="https://chromewebstore.google.com/detail/mldhbbdhaglafgdipciljkcffmamklkj">Page2LLM (Markdown &amp; Token Counter)</a> · <a href="https://github.com/omerblau/agent-data-actors">9 Apify MCP Actors &amp; n8n Templates</a></p>
+</body>
+</html>`;
+}
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
@@ -1558,6 +1819,12 @@ export default {
 
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
 
+    if (url.pathname === "/" && (request.headers.get("Accept") || "").includes("text/html")) {
+      return new Response(buildLandingHtml(url.origin), {
+        status: 200,
+        headers: { ...CORS_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
     if (url.pathname === "/" || url.pathname === "/health") {
       return json({ ok: true, service: "x402-agent-data-edge", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo, facilitator, docs: `${url.origin}/llms.txt` });
     }

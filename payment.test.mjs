@@ -84,7 +84,7 @@ test("x402 v2 PAYMENT-REQUIRED / PAYMENT-SIGNATURE dual support + /sample/hn", a
   }
 });
 
-test("all 21 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
+test("all 25 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT-REQUIRED + Bazaar example input", async () => {
   const env = { USDC_PAY_TO: "0x49d445c472e3af8c149D9d36B16C84b7dB30B70b" };
   const routes = [
     "/v1/jobs", "/v1/news", "/v1/il-opendata", "/v1/appstore", "/v1/validate-email",
@@ -92,6 +92,7 @@ test("all 21 routes including Unicode /v1/il-opendata return valid 402 + PAYMENT
     "/v1/markdown", "/v1/domain", "/v1/github", "/v1/arxiv",
     "/v1/fx", "/v1/crypto", "/v1/npm", "/v1/pypi",
     "/v1/tech-stack", "/v1/company-intel", "/v1/research-brief", "/v1/lead-enrich",
+    "/v1/dex-token", "/v1/defi-chains", "/v1/wallet-intel", "/v1/crypto-sentiment",
   ];
   for (const path of routes) {
     const res = await worker.fetch(new Request(`https://edge.example.com${path}`), env);
@@ -111,7 +112,7 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
   assert.equal(getRes.status, 200);
   const info = await getRes.json();
   assert.equal(info.protocol, "mcp");
-  assert.equal(info.toolCount, 22);
+  assert.equal(info.toolCount, 26);
 
   const initRes = await worker.fetch(new Request("https://edge.example.com/mcp", {
     method: "POST",
@@ -128,12 +129,14 @@ test("hosted Streamable HTTP MCP endpoint /mcp handles initialize, tools/list, a
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
   }), env);
   const listJson = await listRes.json();
-  assert.equal(listJson.result.tools.length, 22);
+  assert.equal(listJson.result.tools.length, 26);
   assert.ok(listJson.result.tools.some((t) => t.name === "sample_hn"));
   assert.ok(listJson.result.tools.some((t) => t.name === "fx"));
   assert.ok(listJson.result.tools.some((t) => t.name === "pypi"));
   assert.ok(listJson.result.tools.some((t) => t.name === "company_intel"));
   assert.ok(listJson.result.tools.some((t) => t.name === "lead_enrich"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "dex_token"));
+  assert.ok(listJson.result.tools.some((t) => t.name === "wallet_intel"));
 });
 
 test("news and podcasts fallbacks succeed when primary upstreams return 403", async () => {
