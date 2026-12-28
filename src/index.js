@@ -1475,6 +1475,171 @@ async function fetchCryptoSentiment(limit = 5) {
   return { fearAndGreed, prices, defiOverview, news };
 }
 
+const ROLE_EMAIL_PREFIXES = new Set([
+  "sales", "support", "info", "press", "media", "security", "dpo", "hello", "hi",
+  "contact", "legal", "privacy", "careers", "jobs", "partners", "partnerships",
+  "billing", "admin", "team", "help", "office", "abuse", "compliance", "investor",
+  "investors", "ir", "marketing", "enterprise", "feedback",
+]);
+
+async function fetchContactFinder(rawDomain) {
+  const dom = String(rawDomain || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split("/")[0]
+    .split(":")[0];
+  if (!dom || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(dom)) {
+    throw new Error("Invalid domain parameter");
+  }
+  const baseUrl = `https://${dom}`;
+  assertSafeHttpUrl(baseUrl);
+  const paths = ["/", "/contact", "/about", "/privacy"];
+  const pages = await Promise.all(
+    paths.map(async (p) => {
+      const target = `${baseUrl}${p}`;
+      try {
+        const res = await fetchWithTimeout(target, { redirect: "follow" }, 5500);
+        if (!res.ok) return null;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("html") && !ct.includes("text")) return null;
+        const html = (await res.text()).slice(0, 180000);
+        const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim();
+        return { path: p, url: res.url || target, status: res.status, title, html };
+      } catch {
+        return null;
+      }
+    })
+  );
+  const livePages = pages.filter(Boolean);
+  const emailSet = new Set();
+  const phoneSet = new Set();
+  const socialSet = new Set();
+  const socialHosts = /(linkedin\.com|twitter\.com|x\.com|github\.com|youtube\.com|instagram\.com|facebook\.com|discord\.gg|discord\.com|bsky\.app|tiktok\.com)/i;
+
+  for (const pg of livePages) {
+    const html = pg.html;
+    // Extract mailto: and plain emails
+    for (const m of html.matchAll(/mailto:([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,12})/gi)) {
+      emailSet.add(m[1].toLowerCase());
+    }
+    const stripped = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ");
+    for (const m of stripped.matchAll(/\b([a-z0-9._%+-]{2,64}@[a-z0-9.-]+\.[a-z]{2,12})\b/gi)) {
+      const e = m[1].toLowerCase();
+      if (/\.(png|jpg|jpeg|gif|svg|webp|css|js|woff|woff2|ico)$/i.test(e)) continue;
+      if (/@(example\.com|sentry\.io|wixpress\.com|w3\.org|schema\.org)$/i.test(e)) continue;
+      emailSet.add(e);
+    }
+    // Extract tel: links
+    for (const m of html.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+      const ph = m[1].replace(/[^\d+()\s.-]/g, "").trim();
+      if (ph.replace(/\D/g, "").length >= 7) phoneSet.add(ph);
+    }
+    // Extract social links
+    for (const m of html.matchAll(/href=["'](https?:\/\/[^"'#\s>]+)["']/gi)) {
+      const u = m[1].replace(/[),.;]+$/, "");
+      if (socialHosts.test(u) && !/\/(intent|share|sharer)\b/i.test(u)) {
+        socialSet.add(u);
+      }
+    }
+  }
+
+  const allEmails = [...emailSet].slice(0, 30);
+  const roleEmails = allEmails.filter((e) => ROLE_EMAIL_PREFIXES.has(e.split("@")[0]));
+  const otherEmails = allEmails.filter((e) => !ROLE_EMAIL_PREFIXES.has(e.split("@")[0]));
+  return {
+    domain: dom,
+    pagesCrawled: livePages.length,
+    contactPages: livePages.map((p) => ({ path: p.path, url: p.url, title: p.title })),
+    roleEmails,
+    otherEmails,
+    phones: [...phoneSet].slice(0, 15),
+    socials: [...socialSet].slice(0, 20),
+  };
+}
+
+async function fetchX402Check(rawUrl) {
+  const target = String(rawUrl || "").trim();
+  assertSafeHttpUrl(target);
+  const t0 = Date.now();
+  const res = await fetchWithTimeout(target, { method: "GET", redirect: "follow" }, 6500);
+  const latencyMs = Date.now() - t0;
+  const paymentRequiredHeader = res.headers.get("payment-required") || "";
+  const corsAllowOrigin = res.headers.get("access-control-allow-origin") || null;
+  let bodyJson = null;
+  try {
+    bodyJson = await res.json();
+  } catch {}
+  let v2Json = null;
+  if (paymentRequiredHeader) {
+    try {
+      v2Json = JSON.parse(atob(paymentRequiredHeader));
+    } catch {}
+  }
+
+  const versions = [];
+  if (bodyJson?.x402Version === 1 || Array.isArray(bodyJson?.accepts)) versions.push(bodyJson?.x402Version || 1);
+  if (v2Json?.x402Version === 2 || Array.isArray(v2Json?.accepts)) {
+    if (!versions.includes(v2Json?.x402Version || 2)) versions.push(v2Json?.x402Version || 2);
+  }
+
+  const accepts = [];
+  for (const a of bodyJson?.accepts || []) {
+    const rawAmt = a.maxAmountRequired || a.amount || "0";
+    accepts.push({
+      version: bodyJson?.x402Version || 1,
+      scheme: a.scheme,
+      network: a.network,
+      asset: a.asset,
+      amount: String(rawAmt),
+      priceUsd: Number(rawAmt) / 1e6,
+      payTo: a.payTo,
+    });
+  }
+  for (const a of v2Json?.accepts || []) {
+    const rawAmt = a.amount || a.maxAmountRequired || "0";
+    accepts.push({
+      version: v2Json?.x402Version || 2,
+      scheme: a.scheme,
+      network: a.network,
+      asset: a.asset,
+      amount: String(rawAmt),
+      priceUsd: Number(rawAmt) / 1e6,
+      payTo: a.payTo,
+    });
+  }
+
+  const bazaar = v2Json?.extensions?.bazaar || bodyJson?.extensions?.bazaar || null;
+  const hasBazaar = Boolean(bazaar);
+  const hasInput = Boolean(bazaar?.info?.input);
+  const hasOutput = Boolean(bazaar?.info?.output);
+  const hasSchema = Boolean(bazaar?.schema);
+  const outputSchemaProps = bazaar?.schema?.properties?.output?.properties || null;
+  const outputSchemaValid = Boolean(hasSchema && outputSchemaProps && outputSchemaProps.type);
+  const isX402 = res.status === 402 && accepts.length > 0;
+  const verdict = !isX402 ? "NOT_X402" : hasBazaar && hasInput && outputSchemaValid ? "READY" : "NEEDS_BAZAAR_FIX";
+
+  return {
+    url: target,
+    httpStatus: res.status,
+    latencyMs,
+    corsAllowOrigin,
+    isX402,
+    x402Versions: versions,
+    accepts,
+    bazaar: {
+      present: hasBazaar,
+      discoverable: Boolean(bazaar?.discoverable),
+      hasInput,
+      hasOutput,
+      hasSchema,
+      outputSchemaValid,
+    },
+    verdict,
+  };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -1718,6 +1883,24 @@ const ROUTES = {
     query: { limit: qp("integer", "Max news items (1-15)") },
     output: { type: "object", properties: { fearAndGreed: { type: "object" }, prices: { type: "object" }, defiOverview: { type: "object" }, news: { type: "array" } }, required: ["news"] },
     run: (s) => fetchCryptoSentiment(Number(s.get("limit") || 5)),
+  },
+  "/v1/contact-finder": {
+    amt: "10000",
+    tag: "Leads",
+    desc: "Company contact finder: crawls homepage, /contact, /about & /privacy for public role emails, phones & social profiles",
+    params: "?domain=stripe.com",
+    query: { domain: qp("string", "Company domain (e.g. stripe.com)", true) },
+    output: { type: "object", properties: { domain: { type: "string" }, pagesCrawled: { type: "integer" }, roleEmails: { type: "array" }, otherEmails: { type: "array" }, phones: { type: "array" }, socials: { type: "array" } }, required: ["domain", "roleEmails", "socials"] },
+    run: (s) => fetchContactFinder(s.get("domain") || "stripe.com"),
+  },
+  "/v1/x402-check": {
+    amt: "2000",
+    tag: "Agent Infra",
+    desc: "Pre-payment x402 endpoint auditor: inspects HTTP 402 challenge, v1/v2 networks, USDC price, payTo, CORS & Bazaar v2 schema validity",
+    params: "?url=https://x402-agent-data-edge.omerblau.workers.dev/v1/hn",
+    query: { url: qp("string", "Full https:// URL of an x402 endpoint to inspect", true) },
+    output: { type: "object", properties: { url: { type: "string" }, httpStatus: { type: "integer" }, isX402: { type: "boolean" }, accepts: { type: "array" }, bazaar: { type: "object" }, verdict: { type: "string" } }, required: ["url", "httpStatus", "isX402", "verdict"] },
+    run: (s) => fetchX402Check(s.get("url") || "https://x402-agent-data-edge.omerblau.workers.dev/v1/hn"),
   },
 };
 

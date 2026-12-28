@@ -43,7 +43,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const x402Manifest = await worker.fetch(new Request("https://edge.example.com/.well-known/x402.json"), env);
   assert.equal(x402Manifest.status, 200);
   const xm = await x402Manifest.json();
-  assert.equal(xm.endpoints.length, 25);
+  assert.equal(xm.endpoints.length, 27);
 
   const htmlHome = await worker.fetch(new Request("https://edge.example.com/", { headers: { Accept: "text/html" } }), env);
   assert.equal(htmlHome.status, 200);
@@ -59,7 +59,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const mcpCard = await worker.fetch(new Request("https://edge.example.com/.well-known/mcp/server-card.json"), env);
   assert.equal(mcpCard.status, 200);
   const mc = await mcpCard.json();
-  assert.equal(mc.toolCount, 26);
+  assert.equal(mc.toolCount, 28);
   assert.equal(mc.transport.type, "streamable-http");
 
   const llms = await worker.fetch(new Request("https://edge.example.com/llms.txt"), env);
@@ -99,4 +99,12 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const lj = await leadRes.json();
   assert.equal(lj.deliverable, true);
   assert.equal(lj.isRoleAccount, true);
+
+  // Verify /v1/contact-finder and /v1/x402-check return valid 402 + Bazaar v2 schema
+  for (const p of ["/v1/contact-finder?domain=stripe.com", "/v1/x402-check?url=https://example.com"]) {
+    const r = await worker.fetch(new Request(`https://edge.example.com${p}`), env);
+    assert.equal(r.status, 402);
+    const b = await r.json();
+    assert.equal(b.extensions?.bazaar?.schema?.properties?.output?.properties?.type?.const, "json");
+  }
 });
