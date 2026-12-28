@@ -2122,7 +2122,10 @@ function escapeHtml(s) {
 }
 
 function buildLandingHtml(origin) {
-  const rows = Object.entries(ROUTES)
+  const routeEntries = Object.entries(ROUTES);
+  const routeCount = routeEntries.length;
+  const toolCount = routeCount + 1;
+  const rows = routeEntries
     .map(([path, r]) => {
       const price = `$${(Number(r.amt) / 1e6).toFixed(3)}`;
       return `<tr><td><code>${escapeHtml(path)}</code></td><td>${escapeHtml(r.tag)}</td><td>${escapeHtml(price)}</td><td>${escapeHtml(r.desc)}</td><td><code>${escapeHtml(r.params || "")}</code></td></tr>`;
@@ -2133,7 +2136,7 @@ function buildLandingHtml(origin) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Data Edge — 25 x402 APIs &amp; 26-Tool Hosted MCP Server</title>
+<title>Agent Data Edge — ${routeCount} x402 APIs &amp; ${toolCount}-Tool Hosted MCP Server</title>
 <style>
   body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1040px;margin:0 auto;padding:2rem 1.25rem;background:#0b1120;color:#e2e8f0;line-height:1.55}
   a{color:#38bdf8;text-decoration:none}a:hover{text-decoration:underline}
@@ -2149,22 +2152,27 @@ function buildLandingHtml(origin) {
 </style>
 </head>
 <body>
-  <h1>Agent Data Edge — 25 x402 APIs &amp; 26-Tool Hosted MCP Server</h1>
-  <p>Zero-proxy structured data, DeFi/DEX/wallet analytics, company intelligence, SEO audits, research briefs, and B2B lead enrichment for AI agents. Pay per call in Base USDC via <strong>x402</strong> (no signup, no API key) or use <strong>RapidAPI</strong>.</p>
+  <h1>Agent Data Edge — ${routeCount} x402 APIs &amp; ${toolCount}-Tool Hosted MCP Server</h1>
+  <p>Zero-proxy structured data, DeFi/DEX/wallet analytics, company intelligence, contact finder, x402 auditor, SEO audits, research briefs, and B2B lead enrichment for AI agents. Pay per call in Base USDC via <strong>x402</strong> (no signup, no API key) or use <strong>RapidAPI</strong>.</p>
   <div class="badges">
+    <a href="https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge"><img src="https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge/badges/score.svg" alt="Agent Data Edge MCP connector on Glama"></a>
     <a href="https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker"><img src="https://allmcps.com/api/badge/x402-agent-data-edge-api-cloudflare-worker" alt="AllMCPs Verified"></a>
+    <a href="https://mcpservers.org/servers/omerblau/x402-agent-data-edge"><img src="https://mcpservers.org/badge.svg" alt="Listed on mcpservers.org"></a>
     <a href="https://m8ven.ai/mcp/omerblau/agent-data-actors?s=readme"><img src="https://m8ven.ai/badge/mcp/omerblau/agent-data-actors" alt="M8ven Score"></a>
   </div>
   <div class="links">
+    <a class="pill" href="https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge">Glama MCP Connector</a>
     <a class="pill" href="https://rapidapi.com/OmerBlau/api/agent-data-edge">RapidAPI Hub (Free + Pro)</a>
     <a class="pill" href="https://payapi.market/mcp">PayAPI Market</a>
     <a class="pill" href="https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4">x402scan Explorer</a>
+    <a class="pill" href="https://402index.io">402index.io Directory</a>
     <a class="pill" href="https://github.com/omerblau/x402-agent-data-edge">GitHub Repo</a>
     <a class="pill" href="${escapeHtml(origin)}/openapi.json">OpenAPI 3.1</a>
+    <a class="pill" href="${escapeHtml(origin)}/.well-known/mcp/server-card.json">MCP Server Card</a>
     <a class="pill" href="${escapeHtml(origin)}/llms.txt">llms.txt</a>
     <a class="pill" href="${escapeHtml(origin)}/sample/hn">Free Sample (/sample/hn)</a>
   </div>
-  <h2>Hosted MCP Server (Streamable HTTP — 26 Tools)</h2>
+  <h2>Hosted MCP Server (Streamable HTTP — ${toolCount} Tools)</h2>
   <pre><code>{
   "mcpServers": {
     "agent-data-edge": {
@@ -2172,13 +2180,13 @@ function buildLandingHtml(origin) {
     }
   }
 }</code></pre>
-  <h2>All 25 Paid Endpoints (Base Mainnet USDC)</h2>
+  <h2>All ${routeCount} Paid Endpoints (Base Mainnet USDC)</h2>
   <table>
     <thead><tr><th>Endpoint</th><th>Category</th><th>Price</th><th>Description</th><th>Example</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <h2>Free Browser &amp; Automation Tools</h2>
-  <p>Chrome Extensions: <a href="https://chromewebstore.google.com/detail/ifhjeogjdlpplkjnojiiipiffcdmhmif">SEO &amp; Sitemap X-Ray</a> · <a href="https://chromewebstore.google.com/detail/mldhbbdhaglafgdipciljkcffmamklkj">Page2LLM (Markdown &amp; Token Counter)</a> · <a href="https://github.com/omerblau/agent-data-actors">9 Apify MCP Actors &amp; n8n Templates</a></p>
+  <p>Chrome Extensions: <a href="https://chromewebstore.google.com/detail/ifhjeogjdlpplkjnojiiipiffcdmhmif">SEO &amp; Sitemap X-Ray</a> · <a href="https://chromewebstore.google.com/detail/mldhbbdhaglafgdipciljkcffmamklkj">Page2LLM (Markdown &amp; Token Counter)</a> · <a href="https://chromewebstore.google.com/detail/kgdghkdiegiflicompnimigkilppdngk">TechStack &amp; AI Readiness X-Ray</a> · <a href="https://chromewebstore.google.com/detail/dlimkkgnbjegkicaajpcffmlcdklicpp">Email &amp; Domain Trust X-Ray</a> · <a href="https://github.com/omerblau/agent-data-actors">9 Apify MCP Actors &amp; 5 n8n Templates</a></p>
 </body>
 </html>`;
 }
