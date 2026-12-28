@@ -3,6 +3,8 @@
 [![AllMCPs Verified](https://allmcps.com/api/badge/x402-agent-data-edge-api-cloudflare-worker)](https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker?verify=d2224164-41d3-48bc-af4e-bcc41381f490)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/omerblau/x402-agent-data-edge)
 [![Agent Data Edge MCP connector](https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-omerblau-x402-agent-data-edge-ad82866d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-omerblau-x402-agent-data-edge-ad82866d)
+
 
 Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **31 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, token security, yields, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors** and **Chrome Web Store Extensions**.
 
