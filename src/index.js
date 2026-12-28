@@ -2015,6 +2015,32 @@ export default {
         })),
       });
     }
+    if (url.pathname === "/.well-known/mcp/server-card.json" || url.pathname === "/.well-known/mcp.json") {
+      const tools = buildMcpTools();
+      return json({
+        serverInfo: {
+          name: "Agent Data Edge MCP Server",
+          version: "1.3.0",
+          description: "26 real-time web, SEO, B2B lead enrichment, SEC EDGAR, and Base DeFi tools via Streamable HTTP MCP (free sample_hn + 25 x402 Base USDC / RapidAPI routes).",
+          homepage: url.origin,
+          repository: "https://github.com/omerblau/x402-agent-data-edge",
+          registryId: "io.github.omerblau/x402-agent-data-edge",
+        },
+        transport: {
+          type: "streamable-http",
+          endpoint: `${url.origin}/mcp`,
+        },
+        authentication: {
+          required: false,
+          methods: ["none", "x402-base-usdc", "rapidapi-proxy-secret"],
+        },
+        capabilities: {
+          tools: { listChanged: false },
+        },
+        toolCount: tools.length,
+        tools,
+      });
+    }
     if (url.pathname === "/.well-known/agent.json") {
       return json({
         name: "Agent Data Edge (x402 + Apify MCP)",
@@ -2023,6 +2049,7 @@ export default {
         payment: { protocol: "x402", x402Version: 1, network: X402_NETWORK, asset: BASE_USDC, payTo },
         discovery: {
           mcp: `${url.origin}/mcp`,
+          mcpServerCard: `${url.origin}/.well-known/mcp/server-card.json`,
           openapi: `${url.origin}/openapi.json`,
           catalog: `${url.origin}/catalog`,
           x402: `${url.origin}/.well-known/x402.json`,

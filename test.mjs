@@ -56,6 +56,12 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const ac = await agentCard.json();
   assert.equal(ac.apifyActors.length, 9);
 
+  const mcpCard = await worker.fetch(new Request("https://edge.example.com/.well-known/mcp/server-card.json"), env);
+  assert.equal(mcpCard.status, 200);
+  const mc = await mcpCard.json();
+  assert.equal(mc.toolCount, 26);
+  assert.equal(mc.transport.type, "streamable-http");
+
   const llms = await worker.fetch(new Request("https://edge.example.com/llms.txt"), env);
   assert.equal(llms.status, 200);
   const llmsText = await llms.text();

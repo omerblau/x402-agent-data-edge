@@ -1,17 +1,21 @@
 # x402-agent-data-edge (Hosted MCP Server + x402 Edge API)
 
 [![AllMCPs Verified](https://allmcps.com/api/badge/x402-agent-data-edge-api-cloudflare-worker)](https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker?verify=d2224164-41d3-48bc-af4e-bcc41381f490)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/omerblau/x402-agent-data-edge)
 
-Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **25 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors**.
+Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **25 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors** and **Chrome Web Store Extensions**.
 
 ## Hosted MCP Server (`Streamable HTTP`)
 - **Endpoint:** `https://x402-agent-data-edge.omerblau.workers.dev/mcp`
 - **Protocol:** JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`)
 - **MCP Tools (26):** `sample_hn` (free sample) + all 25 `/v1/*` tools below
+- **Official MCP Registry:** `io.github.omerblau/x402-agent-data-edge`
+- **mcpservers.org Listing:** https://mcpservers.org/servers/omerblau/x402-agent-data-edge
+- **AllMCPs Listing (Ownership Verified):** https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker
 - **RapidAPI Hub (Free + Pro `$4.99/mo`):** https://rapidapi.com/OmerBlau/api/agent-data-edge
 - **PayAPI Market (Settlement-Verified Agent Catalog):** https://payapi.market/mcp
-- **x402scan Directory:** https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4
-- **AllMCPs Listing:** https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker
+- **x402scan Directory (`26/26`):** https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4
+- **402index.io Directory (`25/25` Verified):** https://402index.io
 
 ```json
 {
@@ -25,6 +29,7 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interact
 
 ## Live Discovery Endpoints
 - `GET /mcp` (MCP server info) & `POST /mcp` (Streamable HTTP JSON-RPC)
+- `GET /.well-known/mcp/server-card.json` (MCP Server Card)
 - `GET /openapi.json`
 - `GET /health`
 - `GET /catalog`
@@ -71,3 +76,9 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interact
 - [hackernews-research-mcp](https://apify.com/omerblau/hackernews-research-mcp)
 - [sec-edgar-filings-mcp](https://apify.com/omerblau/sec-edgar-filings-mcp)
 - [podcast-rss-episodes-mcp](https://apify.com/omerblau/podcast-rss-episodes-mcp)
+
+## Published Chrome Web Store Extensions (Free Local Tools)
+- [SEO & Sitemap X-Ray](https://chromewebstore.google.com/detail/ifhjeogjdlpplkjnojiiipiffcdmhmif) — Instant technical SEO & sitemap auditor
+- [Page2LLM](https://chromewebstore.google.com/detail/mldhbbdhaglafgdipciljkcffmamklkj) — Copy any webpage as clean Markdown with LLM token counter
+- [TechStack & AI Readiness X-Ray](https://chromewebstore.google.com/detail/kgdghkdiegiflicompnimigkilppdngk) — 1-click frameworks, CDN, analytics & `llms.txt` detector
+- [Email & Domain Trust X-Ray](https://chromewebstore.google.com/detail/dlimkkgnbjegkicaajpcffmlcdklicpp) — 1-click MX, SPF, DMARC & disposable email deliverability checker
