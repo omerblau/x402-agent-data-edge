@@ -12,6 +12,7 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interact
 - **MCP Tools (32):** `sample_hn` (free sample) + all 31 `/v1/*` tools below
 - **Official MCP Registry:** `io.github.omerblau/x402-agent-data-edge`
 - **mcpservers.org Listing:** https://mcpservers.org/servers/omerblau/x402-agent-data-edge
+- **TensorBlock MCP Index:** https://tensorblock.co/mcp/servers/github-omerblau-x402-agent-data-edge-ad82866d
 - **AllMCPs Listing (Ownership Verified):** https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker
 - **RapidAPI Hub (Free + Pro `$4.99/mo`):** https://rapidapi.com/OmerBlau/api/agent-data-edge
 - **PayAPI Market (Settlement-Verified Agent Catalog):** https://payapi.market/mcp
