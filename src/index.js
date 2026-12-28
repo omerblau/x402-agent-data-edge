@@ -17,6 +17,37 @@ function json(body, status = 200, extraHeaders = {}) {
   return Response.json(body, { status, headers: { ...CORS_HEADERS, ...extraHeaders } });
 }
 
+function buildSampleFromSchema(schema, queryParams = {}) {
+  if (!schema || typeof schema !== "object") return {};
+  if (schema.type === "string") return "sample";
+  if (schema.type === "number" || schema.type === "integer") return 1;
+  if (schema.type === "boolean") return true;
+  if (schema.type === "array") return [];
+  const out = {};
+  const props = schema.properties || {};
+  for (const [k, v] of Object.entries(props)) {
+    if (queryParams[k] !== undefined && (v.type === "string" || !v.type)) {
+      out[k] = String(queryParams[k]);
+    } else if (v.type === "string") {
+      out[k] = k === "domain" ? "stripe.com" : k === "email" ? "support@stripe.com" : k === "url" ? "https://example.com" : `sample_${k}`;
+    } else if (v.type === "number" || v.type === "integer") {
+      out[k] = 1;
+    } else if (v.type === "boolean") {
+      out[k] = true;
+    } else if (v.type === "array") {
+      out[k] = [];
+    } else if (v.type === "object") {
+      out[k] = buildSampleFromSchema(v, queryParams);
+    } else {
+      out[k] = null;
+    }
+  }
+  for (const reqKey of schema.required || []) {
+    if (out[reqKey] === undefined) out[reqKey] = queryParams[reqKey] || `sample_${reqKey}`;
+  }
+  return out;
+}
+
 function buildBazaarExtension(meta) {
   const exampleQueryParams = Object.fromEntries(new URLSearchParams((meta.params || "").replace(/^\?/, "")));
   const queryProps = {};
@@ -26,6 +57,7 @@ function buildBazaarExtension(meta) {
     if (spec.required) requiredParams.push(name);
   }
   const outputSchema = meta.output || { type: "object" };
+  const outputExample = buildSampleFromSchema(outputSchema, exampleQueryParams);
   return {
     bazaar: {
       discoverable: true,
@@ -38,7 +70,7 @@ function buildBazaarExtension(meta) {
         },
         output: {
           type: "json",
-          example: outputSchema,
+          example: outputExample,
         },
       },
       schema: {
@@ -58,9 +90,16 @@ function buildBazaarExtension(meta) {
             },
             required: ["type", "method"],
           },
-          output: outputSchema,
+          output: {
+            type: "object",
+            properties: {
+              type: { type: "string", const: "json" },
+              example: outputSchema,
+            },
+            required: ["type"],
+          },
         },
-        required: ["input", "output"],
+        required: ["input"],
       },
     },
   };
@@ -99,6 +138,8 @@ function build402V2(resourceUrl, meta, payTo) {
       url: resourceUrl,
       description: meta.desc,
       mimeType: "application/json",
+      serviceName: "Agent Data Edge",
+      tags: ["data", "ai-agent", "mcp", "x402"],
     },
     accepts: [
       {
