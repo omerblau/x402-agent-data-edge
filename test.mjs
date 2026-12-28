@@ -43,7 +43,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const x402Manifest = await worker.fetch(new Request("https://edge.example.com/.well-known/x402.json"), env);
   assert.equal(x402Manifest.status, 200);
   const xm = await x402Manifest.json();
-  assert.equal(xm.endpoints.length, 27);
+  assert.equal(xm.endpoints.length, 31);
 
   const htmlHome = await worker.fetch(new Request("https://edge.example.com/", { headers: { Accept: "text/html" } }), env);
   assert.equal(htmlHome.status, 200);
@@ -59,7 +59,7 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   const mcpCard = await worker.fetch(new Request("https://edge.example.com/.well-known/mcp/server-card.json"), env);
   assert.equal(mcpCard.status, 200);
   const mc = await mcpCard.json();
-  assert.equal(mc.toolCount, 28);
+  assert.equal(mc.toolCount, 32);
   assert.equal(mc.transport.type, "streamable-http");
 
   const llms = await worker.fetch(new Request("https://edge.example.com/llms.txt"), env);
@@ -100,8 +100,15 @@ test("Cloudflare Worker handles /health, 402 x402 challenge, and new /v1/appstor
   assert.equal(lj.deliverable, true);
   assert.equal(lj.isRoleAccount, true);
 
-  // Verify /v1/contact-finder and /v1/x402-check return valid 402 + Bazaar v2 schema
-  for (const p of ["/v1/contact-finder?domain=stripe.com", "/v1/x402-check?url=https://example.com"]) {
+  // Verify /v1/contact-finder, /v1/x402-check, and new DeFi routes return valid 402 + Bazaar v2 schema
+  for (const p of [
+    "/v1/contact-finder?domain=stripe.com",
+    "/v1/x402-check?url=https://example.com",
+    "/v1/token-security?chain=base&address=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "/v1/defi-yields?chain=Base&stablecoin=true",
+    "/v1/defi-protocols?chain=Base",
+    "/v1/gas-tracker?chains=base,ethereum",
+  ]) {
     const r = await worker.fetch(new Request(`https://edge.example.com${p}`), env);
     assert.equal(r.status, 402);
     const b = await r.json();

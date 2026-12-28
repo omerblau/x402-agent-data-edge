@@ -4,19 +4,19 @@
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/omerblau/x402-agent-data-edge)
 [![Agent Data Edge MCP connector](https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.omerblau/x402-agent-data-edge)
 
-Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **27 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors** and **Chrome Web Store Extensions**.
+Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interactive HTML catalog (`/`), and **31 x402 (Base Mainnet USDC) / RapidAPI** data, crypto/DeFi, token security, yields, intelligence, research, and enrichment endpoints for AI agents, plus links to our **Apify Store MCP Actors** and **Chrome Web Store Extensions**.
 
 ## Hosted MCP Server (`Streamable HTTP`)
 - **Endpoint:** `https://x402-agent-data-edge.omerblau.workers.dev/mcp`
 - **Protocol:** JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`)
-- **MCP Tools (28):** `sample_hn` (free sample) + all 27 `/v1/*` tools below
+- **MCP Tools (32):** `sample_hn` (free sample) + all 31 `/v1/*` tools below
 - **Official MCP Registry:** `io.github.omerblau/x402-agent-data-edge`
 - **mcpservers.org Listing:** https://mcpservers.org/servers/omerblau/x402-agent-data-edge
 - **AllMCPs Listing (Ownership Verified):** https://allmcps.com/mcp/x402-agent-data-edge-api-cloudflare-worker
 - **RapidAPI Hub (Free + Pro `$4.99/mo`):** https://rapidapi.com/OmerBlau/api/agent-data-edge
 - **PayAPI Market (Settlement-Verified Agent Catalog):** https://payapi.market/mcp
-- **x402scan Directory (`26/26`):** https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4
-- **402index.io Directory (`25/25` Verified):** https://402index.io
+- **x402scan Directory:** https://www.x402scan.com/server/d4c0cd92-9093-4ccb-aad2-5c3b923bd4d4
+- **402index.io Directory (Verified):** https://402index.io
 
 ```json
 {
@@ -66,8 +66,12 @@ Cloudflare Worker hosting a **Streamable HTTP MCP server (`/mcp`)**, an interact
 | `/v1/defi-chains` | Live DeFi Total Value Locked (TVL) & chain market share (DeFiLlama) | `3000` (`$0.003`) | Pending verification |
 | `/v1/wallet-intel` | Multi-chain EVM wallet inspector: ETH/USDC balances, nonce, contract check & gas (Base/ETH/ARB/OP) | `5000` (`$0.005`) | Pending verification |
 | `/v1/crypto-sentiment` | Crypto market regime: Fear & Greed Index (7d), BTC/ETH/SOL prices, top DeFi TVL & news | `3000` (`$0.003`) | Pending verification |
-| `/v1/contact-finder` | Company contact finder: crawls homepage, /contact, /about & /privacy for public role emails, phones & socials | `10000` (`$0.010`) | Submitting |
-| `/v1/x402-check` | Pre-payment x402 endpoint auditor: HTTP 402 challenge, v1/v2 networks, USDC price, payTo & Bazaar v2 validity | `2000` (`$0.002`) | Submitting |
+| `/v1/contact-finder` | Company contact finder: crawls homepage, /contact, /about & /privacy for public role emails, phones & socials | `10000` (`$0.010`) | Pending verification |
+| `/v1/x402-check` | Pre-payment x402 endpoint auditor: HTTP 402 challenge, v1/v2 networks, USDC price, payTo & Bazaar v2 validity | `2000` (`$0.002`) | Pending verification |
+| `/v1/token-security` | Pre-trade EVM token security & honeypot check (GoPlus): taxes, open-source, proxy, mintable & risk verdict | `5000` (`$0.005`) | Pending verification |
+| `/v1/defi-yields` | Live DeFi yield & stablecoin APY screener (DeFiLlama) filtered by chain, token & min TVL | `5000` (`$0.005`) | Pending verification |
+| `/v1/defi-protocols` | Live DeFi protocols TVL & 1h/1d/7d momentum leaderboard (DeFiLlama) | `5000` (`$0.005`) | Pending verification |
+| `/v1/gas-tracker` | Live multi-chain EVM gas oracle (Base/ETH/ARB/OP/POL) with Gwei & estimated USD swap costs | `2000` (`$0.002`) | Pending verification |
 
 ## Apify Store MCP Actors (`omerblau`)
 - [ats-remote-jobs-mcp](https://apify.com/omerblau/ats-remote-jobs-mcp)

@@ -1640,6 +1640,252 @@ async function fetchX402Check(rawUrl) {
   };
 }
 
+const GOPLUS_CHAIN_IDS = {
+  ethereum: "1", eth: "1", "1": "1",
+  bsc: "56", bnb: "56", "56": "56",
+  polygon: "137", matic: "137", pol: "137", "137": "137",
+  arbitrum: "42161", arb: "42161", "42161": "42161",
+  optimism: "10", op: "10", "10": "10",
+  base: "8453", "8453": "8453",
+  avalanche: "43114", avax: "43114", "43114": "43114",
+};
+
+async function fetchTokenSecurity(chain = "base", address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913") {
+  const cleanAddr = String(address || "").trim().toLowerCase();
+  if (!/^0x[a-f0-9]{40}$/.test(cleanAddr)) throw new Error("Invalid EVM token contract address");
+  const chainKey = String(chain || "base").trim().toLowerCase();
+  const chainId = GOPLUS_CHAIN_IDS[chainKey];
+  if (!chainId) throw new Error("Unsupported chain; use base, ethereum, arbitrum, optimism, polygon, bsc, or avalanche");
+
+  const r = await fetchWithTimeout(
+    `https://api.gopluslabs.io/api/v1/token_security/${chainId}?contract_addresses=${cleanAddr}`,
+    { headers: { Accept: "application/json" } },
+    7000
+  );
+  if (!r.ok) throw new Error(`GoPlus HTTP ${r.status}`);
+  const j = await r.json();
+  const d = j?.result?.[cleanAddr] || Object.values(j?.result || {})[0];
+  if (!d) throw new Error("Token contract not found on chain");
+
+  const toBool = (v) => v === "1" || v === 1 || v === true;
+  const toPct = (v) => (v !== undefined && v !== null && v !== "" && !Number.isNaN(Number(v)) ? Number((Number(v) * 100).toFixed(2)) : 0);
+
+  const isHoneypot = toBool(d.is_honeypot);
+  const cannotBuy = toBool(d.cannot_buy);
+  const cannotSellAll = toBool(d.cannot_sell_all);
+  const isOpenSource = toBool(d.is_open_source);
+  const isProxy = toBool(d.is_proxy);
+  const isMintable = toBool(d.is_mintable);
+  const isBlacklisted = toBool(d.is_blacklisted);
+  const hiddenOwner = toBool(d.hidden_owner);
+  const selfDestruct = toBool(d.selfdestruct);
+  const trustList = toBool(d.trust_list);
+  const buyTaxPct = toPct(d.buy_tax);
+  const sellTaxPct = toPct(d.sell_tax);
+  const transferTaxPct = toPct(d.transfer_tax);
+
+  const riskFlags = [];
+  let riskScore = 0;
+  if (isHoneypot) { riskFlags.push("HONEYPOT"); riskScore += 80; }
+  if (cannotBuy) { riskFlags.push("CANNOT_BUY"); riskScore += 50; }
+  if (cannotSellAll) { riskFlags.push("CANNOT_SELL_ALL"); riskScore += 50; }
+  if (!isOpenSource) { riskFlags.push("UNVERIFIED_SOURCE"); riskScore += 25; }
+  if (hiddenOwner) { riskFlags.push("HIDDEN_OWNER"); riskScore += 25; }
+  if (selfDestruct) { riskFlags.push("SELFDESTRUCT"); riskScore += 30; }
+  if (buyTaxPct > 5 || sellTaxPct > 5) { riskFlags.push("HIGH_TAX"); riskScore += 25; }
+  if (isMintable && !trustList) { riskFlags.push("MINTABLE"); riskScore += 10; }
+  if (isProxy && !trustList) { riskFlags.push("UPGRADEABLE_PROXY"); riskScore += 10; }
+  if (isBlacklisted && !trustList) { riskFlags.push("BLACKLIST_FUNCTION"); riskScore += 10; }
+  riskScore = Math.min(100, riskScore);
+  const verdict = riskScore >= 50 ? "HIGH_RISK" : riskScore >= 20 ? "CAUTION" : "SAFE";
+
+  return {
+    chain: chainKey,
+    chainId: Number(chainId),
+    address: cleanAddr,
+    tokenName: d.token_name || "",
+    tokenSymbol: d.token_symbol || "",
+    holderCount: Number(d.holder_count || 0),
+    isOpenSource,
+    isHoneypot,
+    cannotBuy,
+    cannotSellAll,
+    isProxy,
+    isMintable,
+    isBlacklisted,
+    trustList,
+    inCex: toBool(d.is_in_cex),
+    buyTaxPct,
+    sellTaxPct,
+    transferTaxPct,
+    creatorPercent: toPct(d.creator_percent),
+    ownerPercent: toPct(d.owner_percent),
+    riskScore,
+    verdict,
+    riskFlags,
+  };
+}
+
+async function fetchDefiYields(chain = "", symbol = "", stablecoinOnly = false, minTvlUsd = 1000000, limit = 15) {
+  const max = Math.min(Math.max(1, Number(limit) || 15), 50);
+  const tvlFloor = Math.max(0, Number(minTvlUsd) || 0);
+  const chainFilter = String(chain || "").trim().toLowerCase();
+  const symFilter = String(symbol || "").trim().toLowerCase();
+
+  const r = await fetchWithTimeout("https://yields.llama.fi/pools", { headers: { Accept: "application/json" } }, 9000);
+  if (!r.ok) throw new Error(`DeFiLlama yields HTTP ${r.status}`);
+  const j = await r.json();
+  const pools = Array.isArray(j?.data) ? j.data : [];
+
+  const filtered = pools
+    .filter((p) => {
+      if (!p || typeof p.apy !== "number" || p.apy <= 0 || p.apy > 500) return false;
+      if ((p.tvlUsd || 0) < tvlFloor) return false;
+      if (stablecoinOnly && !p.stablecoin) return false;
+      if (chainFilter && String(p.chain || "").toLowerCase() !== chainFilter) return false;
+      if (symFilter && !String(p.symbol || "").toLowerCase().includes(symFilter)) return false;
+      return true;
+    })
+    .sort((a, b) => (b.apy || 0) - (a.apy || 0))
+    .slice(0, max)
+    .map((p) => ({
+      poolId: p.pool,
+      project: p.project,
+      chain: p.chain,
+      symbol: p.symbol,
+      tvlUsd: Math.round(p.tvlUsd || 0),
+      apy: Number((p.apy || 0).toFixed(2)),
+      apyBase: p.apyBase !== null && p.apyBase !== undefined ? Number(Number(p.apyBase).toFixed(2)) : null,
+      apyReward: p.apyReward !== null && p.apyReward !== undefined ? Number(Number(p.apyReward).toFixed(2)) : null,
+      stablecoin: Boolean(p.stablecoin),
+      ilRisk: p.ilRisk || "unknown",
+      exposure: p.exposure || "",
+      poolMeta: p.poolMeta || null,
+    }));
+
+  return {
+    filters: { chain: chain || "all", symbol: symbol || "all", stablecoinOnly: Boolean(stablecoinOnly), minTvlUsd: tvlFloor },
+    count: filtered.length,
+    pools: filtered,
+  };
+}
+
+async function fetchDefiProtocols(chain = "", category = "", query = "", limit = 20) {
+  const max = Math.min(Math.max(1, Number(limit) || 20), 50);
+  const chainFilter = String(chain || "").trim().toLowerCase();
+  const catFilter = String(category || "").trim().toLowerCase();
+  const qFilter = String(query || "").trim().toLowerCase();
+
+  const r = await fetchWithTimeout("https://api.llama.fi/protocols", { headers: { Accept: "application/json" } }, 9000);
+  if (!r.ok) throw new Error(`DeFiLlama protocols HTTP ${r.status}`);
+  const list = await r.json();
+  const findChainTvl = (p) => {
+    if (!chainFilter || !p.chainTvls) return p.tvl || 0;
+    const matchKey = Object.keys(p.chainTvls).find((k) => k.toLowerCase() === chainFilter);
+    return matchKey ? Number(p.chainTvls[matchKey] || 0) : 0;
+  };
+  const items = (Array.isArray(list) ? list : [])
+    .filter((p) => {
+      if (!p || !(p.tvl > 0)) return false;
+      const cat = String(p.category || "").toLowerCase();
+      if (!catFilter && cat === "cex") return false;
+      if (catFilter && cat !== catFilter) return false;
+      if (chainFilter && !(findChainTvl(p) > 0)) return false;
+      if (qFilter && !`${p.name || ""} ${p.symbol || ""} ${p.slug || ""}`.toLowerCase().includes(qFilter)) return false;
+      return true;
+    })
+    .sort((a, b) => findChainTvl(b) - findChainTvl(a))
+    .slice(0, max)
+    .map((p) => ({
+      name: p.name,
+      slug: p.slug,
+      symbol: p.symbol || "",
+      category: p.category || "",
+      tvlUsd: Math.round(p.tvl || 0),
+      ...(chainFilter ? { chainTvlUsd: Math.round(findChainTvl(p)) } : {}),
+      change1h: p.change_1h !== null && p.change_1h !== undefined ? Number(Number(p.change_1h).toFixed(2)) : null,
+      change1d: p.change_1d !== null && p.change_1d !== undefined ? Number(Number(p.change_1d).toFixed(2)) : null,
+      change7d: p.change_7d !== null && p.change_7d !== undefined ? Number(Number(p.change_7d).toFixed(2)) : null,
+      chains: (p.chains || []).slice(0, 8),
+      url: p.url || "",
+    }));
+
+  return {
+    filters: { chain: chain || "all", category: category || "all", query: query || "" },
+    count: items.length,
+    protocols: items,
+  };
+}
+
+const GAS_CHAINS = {
+  base: { rpc: "https://base-rpc.publicnode.com", native: "ETH" },
+  ethereum: { rpc: "https://ethereum-rpc.publicnode.com", native: "ETH" },
+  arbitrum: { rpc: "https://arbitrum-one-rpc.publicnode.com", native: "ETH" },
+  optimism: { rpc: "https://optimism-rpc.publicnode.com", native: "ETH" },
+  polygon: { rpc: "https://polygon-bor-rpc.publicnode.com", native: "POL" },
+};
+
+async function fetchGasTracker(chainsParam = "base,ethereum,arbitrum,optimism,polygon") {
+  const requested = String(chainsParam || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((c) => GAS_CHAINS[c]);
+  const list = requested.length ? [...new Set(requested)] : Object.keys(GAS_CHAINS);
+
+  const [pricesRes, ...rpcRes] = await Promise.allSettled([
+    fetchCryptoPrices("eth,pol,matic"),
+    ...list.map(async (chainName) => {
+      const cfg = GAS_CHAINS[chainName];
+      const batch = [
+        { jsonrpc: "2.0", id: 1, method: "eth_gasPrice", params: [] },
+        { jsonrpc: "2.0", id: 2, method: "eth_blockNumber", params: [] },
+      ];
+      const r = await fetchWithTimeout(cfg.rpc, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(batch),
+      }, 5000);
+      if (!r.ok) throw new Error(`${chainName} RPC HTTP ${r.status}`);
+      const arr = await r.json();
+      const byId = Object.fromEntries((Array.isArray(arr) ? arr : []).map((x) => [x.id, x.result]));
+      const gasWei = Number(BigInt(byId[1] || "0x0"));
+      const gasPriceGwei = Number((gasWei / 1e9).toFixed(4));
+      const blockNumber = parseInt(byId[2] || "0x0", 16);
+      return { chain: chainName, nativeToken: cfg.native, gasPriceGwei, blockNumber };
+    }),
+  ]);
+
+  const prices = pricesRes.status === "fulfilled" ? pricesRes.value.prices || {} : {};
+  const ethUsd = prices.eth?.price || 0;
+  const polUsd = prices.pol?.price || prices.matic?.price || 0;
+
+  const chains = rpcRes
+    .filter((r) => r.status === "fulfilled")
+    .map((r) => {
+      const c = r.value;
+      const nativePriceUsd = c.nativeToken === "POL" ? polUsd : ethUsd;
+      const costFor = (gasUnits) => Number(((c.gasPriceGwei * 1e-9) * gasUnits * nativePriceUsd).toFixed(6));
+      return {
+        ...c,
+        nativePriceUsd,
+        estTransferUsd: nativePriceUsd ? costFor(21000) : null,
+        estErc20Usd: nativePriceUsd ? costFor(65000) : null,
+        estSwapUsd: nativePriceUsd ? costFor(150000) : null,
+      };
+    });
+
+  if (!chains.length) throw new Error("All EVM gas RPCs failed");
+  const withCost = chains.filter((c) => typeof c.estSwapUsd === "number");
+  const cheapestChain = withCost.length ? withCost.reduce((a, b) => (a.estSwapUsd <= b.estSwapUsd ? a : b)).chain : chains[0].chain;
+
+  return {
+    timestamp: new Date().toISOString(),
+    cheapestChain,
+    count: chains.length,
+    chains,
+  };
+}
+
 const qp = (type, description, required = false) => ({ type, description, required });
 
 const APIFY_ACTORS = [
@@ -1901,6 +2147,42 @@ const ROUTES = {
     query: { url: qp("string", "Full https:// URL of an x402 endpoint to inspect", true) },
     output: { type: "object", properties: { url: { type: "string" }, httpStatus: { type: "integer" }, isX402: { type: "boolean" }, accepts: { type: "array" }, bazaar: { type: "object" }, verdict: { type: "string" } }, required: ["url", "httpStatus", "isX402", "verdict"] },
     run: (s) => fetchX402Check(s.get("url") || "https://x402-agent-data-edge.omerblau.workers.dev/v1/hn"),
+  },
+  "/v1/token-security": {
+    amt: "5000",
+    tag: "Crypto",
+    desc: "Pre-trade EVM token security & honeypot check (GoPlus): buy/sell tax, open-source, proxy, mintable, holder count & risk verdict",
+    params: "?chain=base&address=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    query: { chain: qp("string", "Chain: base, ethereum, arbitrum, optimism, polygon, bsc, avalanche"), address: qp("string", "0x token contract address", true) },
+    output: { type: "object", properties: { chain: { type: "string" }, address: { type: "string" }, tokenSymbol: { type: "string" }, isHoneypot: { type: "boolean" }, riskScore: { type: "integer" }, verdict: { type: "string" } }, required: ["chain", "address", "isHoneypot", "riskScore", "verdict"] },
+    run: (s) => fetchTokenSecurity(s.get("chain") || "base", s.get("address") || "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+  },
+  "/v1/defi-yields": {
+    amt: "5000",
+    tag: "Crypto",
+    desc: "Live DeFi yield & stablecoin APY screener (DeFiLlama): filter pools by chain, token symbol, stablecoin-only & min TVL",
+    params: "?chain=Base&stablecoin=true&minTvl=5000000&limit=10",
+    query: { chain: qp("string", "Optional chain filter (e.g. Base, Ethereum, Arbitrum)"), symbol: qp("string", "Optional token symbol substring (e.g. USDC, ETH)"), stablecoin: qp("string", "Set 'true' for stablecoin pools only"), minTvl: qp("integer", "Minimum TVL in USD (default 1000000)"), limit: qp("integer", "Max pools (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, pools: { type: "array", items: { type: "object" } } }, required: ["count", "pools"] },
+    run: (s) => fetchDefiYields(s.get("chain") || "", s.get("symbol") || "", ["true", "1", "yes"].includes((s.get("stablecoin") || "").toLowerCase()), Number(s.get("minTvl") || 1000000), Number(s.get("limit") || 15)),
+  },
+  "/v1/defi-protocols": {
+    amt: "5000",
+    tag: "Crypto",
+    desc: "Live DeFi protocols TVL & 1h/1d/7d momentum leaderboard (DeFiLlama), filterable by chain, category & name",
+    params: "?chain=Base&limit=15",
+    query: { chain: qp("string", "Optional chain filter (e.g. Base, Ethereum, Solana)"), category: qp("string", "Optional category (e.g. Dexs, Lending, Bridge)"), q: qp("string", "Optional name/symbol filter"), limit: qp("integer", "Max protocols (1-50)") },
+    output: { type: "object", properties: { count: { type: "integer" }, protocols: { type: "array", items: { type: "object" } } }, required: ["count", "protocols"] },
+    run: (s) => fetchDefiProtocols(s.get("chain") || "", s.get("category") || "", s.get("q") || "", Number(s.get("limit") || 20)),
+  },
+  "/v1/gas-tracker": {
+    amt: "2000",
+    tag: "Crypto",
+    desc: "Live multi-chain EVM gas oracle (Base, Ethereum, Arbitrum, Optimism, Polygon) with Gwei & estimated USD transfer/swap costs",
+    params: "?chains=base,ethereum,arbitrum,optimism,polygon",
+    query: { chains: qp("string", "Comma-separated chains: base,ethereum,arbitrum,optimism,polygon") },
+    output: { type: "object", properties: { cheapestChain: { type: "string" }, count: { type: "integer" }, chains: { type: "array", items: { type: "object" } } }, required: ["cheapestChain", "count", "chains"] },
+    run: (s) => fetchGasTracker(s.get("chains") || "base,ethereum,arbitrum,optimism,polygon"),
   },
 };
 
